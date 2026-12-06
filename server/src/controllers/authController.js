@@ -1,14 +1,17 @@
-const bcrypt = require('bcryptjs');
+const { writeTransaction } = require('../config/db');
 const userModel = require('../models/userModel');
+const httpError = require('../utils/httpError');
 const { signToken } = require('../utils/jwt');
-const { isNonEmptyString, isValidEmail } = require('../utils/validators');
+const { hashPassword, verifyPassword } = require('../utils/password');
+const { hasOnlyFields, isNonEmptyString, isValidEmail } = require('../utils/validators');
 
 // Public registration always creates role "user" - an admin can never be
 // self-registered. Use `npm run seed:admin` to create the first admin account.
-function register(req, res) {
+async function register(req, res) {
   const { name, email, password } = req.body || {};
 
   if (
+    !hasOnlyFields(req.body, ['name', 'email', 'password']) ||
     !isNonEmptyString(name, { min: 2, max: 100 }) ||
     !isValidEmail(email) ||
     !isNonEmptyString(password, { min: 8, max: 128 })
@@ -19,23 +22,23 @@ function register(req, res) {
     });
   }
 
-  if (userModel.findByEmail(email)) {
-    return res.status(409).json({
-      error: 'Conflict',
-      details: 'An account with this email already exists.',
-    });
-  }
-
-  const passwordHash = bcrypt.hashSync(password, 10);
-  const user = userModel.create({ name, email, passwordHash, role: 'user' });
+  const passwordHash = await hashPassword(password);
+  const user = writeTransaction(() => {
+    if (userModel.findByEmail(email)) {
+      throw httpError(409, 'An account with this email already exists.');
+    }
+    return userModel.create({ name, email, passwordHash });
+  });
 
   res.status(201).json(userModel.toPublic(user));
 }
 
-function login(req, res) {
+async function login(req, res) {
   const { email, password } = req.body || {};
 
-  if (!isValidEmail(email) || !isNonEmptyString(password)) {
+  if (!hasOnlyFields(req.body, ['email', 'password']) ||
+      !isValidEmail(email) || typeof password !== 'string' ||
+      [...password].length < 1 || [...password].length > 128) {
     return res.status(400).json({
       error: 'Validation failed',
       details: 'email and password are required.',
@@ -43,7 +46,7 @@ function login(req, res) {
   }
 
   const user = userModel.findByEmail(email);
-  if (!user || !bcrypt.compareSync(password, user.password)) {
+  if (!user || !await verifyPassword(password, user.password)) {
     return res.status(401).json({
       error: 'Authentication required',
       details: 'Incorrect email or password.',

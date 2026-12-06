@@ -2,14 +2,14 @@
 // needed. Matches the relational shape already defined in the group's OpenAPI spec
 // (users, laboratories, reports, status_updates).
 const path = require('path');
-const Database = require('better-sqlite3');
+const { DatabaseSync } = require('node:sqlite');
+require('./env');
 
 const dbPath = process.env.DB_PATH || path.join(__dirname, '..', '..', 'database.sqlite');
 
-const db = new Database(dbPath);
+const db = new DatabaseSync(dbPath);
 
-// Required for ON DELETE CASCADE / RESTRICT below to actually be enforced.
-db.pragma('foreign_keys = ON');
+db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -54,6 +54,21 @@ db.exec(`
     note TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
+
+  CREATE INDEX IF NOT EXISTS reports_by_laboratory ON reports(laboratory_code);
+  CREATE INDEX IF NOT EXISTS status_updates_by_report ON status_updates(report_id);
 `);
 
 module.exports = db;
+
+module.exports.writeTransaction = function writeTransaction(operation) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const result = operation();
+    db.exec('COMMIT');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+};

@@ -4,34 +4,34 @@ const userModel = require('../models/userModel');
 // Every protected route expects: Authorization: Bearer <token>
 function authenticate(req, res, next) {
   const header = req.headers.authorization || '';
-  const [scheme, token] = header.split(' ');
+  const match = /^Bearer +([^\s]+)$/i.exec(header);
 
-  if (scheme !== 'Bearer' || !token) {
+  if (!match) {
     return res.status(401).json({
       error: 'Authentication required',
       details: 'Provide a valid Bearer access token.',
     });
   }
 
+  let payload;
   try {
-    const payload = verifyToken(token);
-    const user = userModel.findById(payload.id);
-
-    if (!user) {
-      return res.status(401).json({
-        error: 'Authentication required',
-        details: 'Account no longer exists.',
-      });
-    }
-
-    req.user = user; // raw DB row, available to every downstream controller
-    next();
-  } catch (err) {
+    payload = verifyToken(match[1]);
+  } catch {
     return res.status(401).json({
       error: 'Authentication required',
       details: 'Token is invalid or expired.',
     });
   }
+
+  const user = Number.isSafeInteger(payload?.id) && userModel.findById(payload.id);
+  if (!user) {
+    return res.status(401).json({
+      error: 'Authentication required',
+      details: 'Account no longer exists.',
+    });
+  }
+  req.user = user;
+  next();
 }
 
 // Place AFTER authenticate on any route reserved for lab technicians/admins.

@@ -1,82 +1,38 @@
-# XU EcoLab — Backend (Express)
+# XU EcoLab backend
 
-Implements `ITCC14API_YasGioAlv_Final.yaml` exactly: same routes, status codes,
-and field names your React (Vite) frontend already expects via
-`VITE_API_URL=http://localhost:5000/api`.
+Express serves the XU EcoLab API at `http://localhost:5000/api`. Node's built-in SQLite driver automatically initializes the tables in `server/database.sqlite`. Set `DB_PATH` to use another file. The schema is compatible with the SQLite database from the original project.
 
-## Stack
-- **Express** – routing/middleware
-- **SQLite** (`better-sqlite3`) – single file, zero setup, no DB server to install/host
-- **JWT** (`jsonwebtoken`) + **bcryptjs** – auth and password hashing
-- **Cloudinary** – used only by the **frontend** for photo upload (unsigned
-  preset, see root `.env.example`). This backend never calls Cloudinary; it
-  just stores whatever `photoUrl` string the client sends with a report.
+See the [project setup](../README.md) for environment variables, admin setup, and starting both apps. For the API alone, install the server dependencies, configure `server/.env`, then run `npm.cmd --prefix server start` from the project root. Check [http://localhost:5000/api/health](http://localhost:5000/api/health) for `{"status":"ok"}`.
 
-## Setup
-```bash
-cd server
-npm install
-cp .env.example .env     # fill in JWT_SECRET and admin seed credentials
-npm run seed:admin        # creates your one admin/lab-technician account
-npm run dev                # or: npm start
-```
-The API will be at `http://localhost:5000/api`, matching the frontend's
-`VITE_API_URL`. `CORS_ORIGIN` in `.env` should match wherever your
-groupmate's Vite dev server runs (default Vite port is `5173`).
+The Vite development and preview servers proxy `/api` to port 5000. For a separately hosted frontend, set `VITE_API_URL` to the API's full URL ending in `/api` and add the frontend origin to the backend's comma-separated `CORS_ORIGIN` setting. The backend stores the optional photo URL supplied by the frontend.
 
-Create at least one laboratory before testing report creation:
-```
-POST /api/laboratories   (as the seeded admin)
-{ "laboratoryCode": "ICT-LAB-03", "name": "Computer Lab 3", "building": "ICT Building", "floor": 2 }
-```
+Use the [OpenAPI 1.1.1 project contract](../ITCC14API_YasGioAlv_Final.yaml). The YAML under `docs/` is the earlier class draft.
 
-## Folder structure
-```
-server/
-├── src/
-│   ├── server.js            # starts the HTTP server
-│   ├── app.js                # express app: middleware + route mounting
-│   ├── config/db.js          # SQLite connection + table schema
-│   ├── middleware/
-│   │   ├── auth.js            # authenticate (JWT) + requireAdmin
-│   │   └── errorHandler.js
-│   ├── utils/
-│   │   ├── jwt.js
-│   │   └── validators.js
-│   ├── models/                # one file per table, raw SQL only
-│   │   ├── userModel.js
-│   │   ├── laboratoryModel.js
-│   │   ├── reportModel.js
-│   │   └── statusUpdateModel.js
-│   ├── controllers/            # request handling + business rules
-│   │   ├── authController.js
-│   │   ├── userController.js
-│   │   ├── laboratoryController.js
-│   │   └── reportController.js
-│   ├── routes/                  # just wires paths -> middleware -> controller
-│   │   ├── authRoutes.js
-│   │   ├── userRoutes.js
-│   │   ├── laboratoryRoutes.js
-│   │   └── reportRoutes.js
-│   └── seedAdmin.js              # one-off script to create the first admin
-├── package.json
-└── .env.example
-```
+## API routes
 
-## Routes implemented
-| Method | Path | Auth | Notes |
-|---|---|---|---|
-| POST | /api/auth/register | public | always creates role `user` |
-| POST | /api/auth/login | public | returns JWT + user |
-| GET | /api/users/me | any user | |
-| GET | /api/reports | any user | filters: status, wasteType, laboratoryCode, mine, page, limit |
-| POST | /api/reports | any user | starts at status `pending` |
-| GET | /api/reports/:reportId | any user | |
-| PUT | /api/reports/:reportId | owner (pending only) or admin | |
-| DELETE | /api/reports/:reportId | owner (pending only) or admin | cascades status history |
-| PATCH | /api/reports/:reportId/status | admin only | pending→verified→resolved only |
-| GET | /api/reports/:reportId/status-updates | any user | history, oldest first |
-| GET | /api/laboratories | any user | filter: building |
-| POST /PUT /DELETE | /api/laboratories... | admin only | delete blocked (409) while reports reference it |
+Paths below are relative to `/api`. Send a login token in `Authorization: Bearer <token>` for protected routes.
 
-All error responses share one shape: `{ "error": "...", "details": "..." }`.
+| Method | Path | Access |
+| --- | --- | --- |
+| GET | `/health` | Public |
+| POST | `/auth/register` | Public, creates a regular user |
+| POST | `/auth/login` | Public, returns a token and public profile |
+| GET | `/users/me` | Signed-in user |
+| GET | `/reports` | Signed-in user, with filters and pagination |
+| POST | `/reports` | Signed-in user |
+| GET | `/reports/:reportId` | Signed-in user |
+| PUT | `/reports/:reportId` | Report owner while pending |
+| DELETE | `/reports/:reportId` | Admin or report owner while pending |
+| PATCH | `/reports/:reportId/status` | Admin |
+| GET | `/reports/:reportId/status-updates` | Signed-in user |
+| GET | `/laboratories` | Signed-in user, with optional building filter |
+| POST | `/laboratories` | Admin |
+| GET | `/laboratories/:laboratoryCode` | Signed-in user |
+| PUT | `/laboratories/:laboratoryCode` | Admin |
+| DELETE | `/laboratories/:laboratoryCode` | Admin |
+
+## Report workflow
+
+An admin creates a lab before users can report waste there. Reports begin as `pending`. An admin advances a report to `verified` and then `resolved`, with a 3–300 character note at each step. Targets other than `verified` or `resolved` return HTTP 400. A valid target that cannot be reached from the current status returns HTTP 409. The status update and its history entry commit together. Deleting a report removes its history. Deleting a lab referenced by any report returns HTTP 409.
+
+Run the API integration test with `npm.cmd --prefix server test`. It uses a temporary HTTP listener and an in-memory SQLite database.

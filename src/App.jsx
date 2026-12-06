@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { Routes, Route, Navigate, Link, NavLink, useNavigate, useParams } from 'react-router-dom';
-import { api, setToken, getToken, uploadPhoto, WASTE_TYPES, STATUSES, USE_MOCK } from './api.js';
+import { api, setToken, getToken, uploadPhoto, WASTE_TYPES, STATUSES, USE_MOCK, PHOTO_UPLOAD_ENABLED } from './api.js';
 
 const Auth = createContext(null);
 const useAuth = () => useContext(Auth);
@@ -380,7 +380,9 @@ function ReportForm({ edit }) {
         </select>
       </label>
       <label>Description<textarea required rows={4} value={f.description} onChange={set('description')} /></label>
-      <label>Photo (optional)<input type="file" accept="image/*" onChange={(e) => setFile(e.target.files[0])} /></label>
+      {PHOTO_UPLOAD_ENABLED && (
+        <label>Photo (optional)<input type="file" accept="image/*" onChange={(e) => setFile(e.target.files[0])} /></label>
+      )}
       {f.photoUrl && !file && <img className="thumb" src={f.photoUrl} alt="Current report" />}
       <button className="primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
     </form>

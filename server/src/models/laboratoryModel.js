@@ -25,8 +25,6 @@ function update(laboratoryCode, { name, building, floor = null }) {
   return findByCode(laboratoryCode);
 }
 
-// Throws SQLITE_CONSTRAINT if a report still references this laboratory_code -
-// the controller turns that into a 409 Conflict.
 function remove(laboratoryCode) {
   db.prepare(`DELETE FROM laboratories WHERE laboratory_code = ?`).run(laboratoryCode);
 }

@@ -1,27 +1,30 @@
-// Run with: npm run seed:admin
-// Public registration can only create role "user" accounts (by design), so
-// this script is how the very first lab-technician/admin account gets made.
-require('dotenv').config();
-const bcrypt = require('bcryptjs');
-const db = require('./config/db');
+require('./config/env');
+const { writeTransaction } = require('./config/db');
 const userModel = require('./models/userModel');
+const { hashPassword } = require('./utils/password');
+const { isNonEmptyString, isValidEmail } = require('./utils/validators');
 
-const email = process.env.ADMIN_SEED_EMAIL;
-const password = process.env.ADMIN_SEED_PASSWORD;
-const name = process.env.ADMIN_SEED_NAME || 'Lab Technician Admin';
+async function seedAdmin() {
+  const email = process.env.ADMIN_SEED_EMAIL;
+  const password = process.env.ADMIN_SEED_PASSWORD;
+  const name = process.env.ADMIN_SEED_NAME || 'Lab Technician Admin';
+  if (!isValidEmail(email) || !isNonEmptyString(password, { min: 8, max: 128 }) ||
+      !isNonEmptyString(name, { min: 2, max: 100 })) {
+    throw new Error('Set a valid ADMIN_SEED_EMAIL and an 8–128 character ADMIN_SEED_PASSWORD in server/.env.');
+  }
 
-if (!email || !password) {
-  console.error('Set ADMIN_SEED_EMAIL and ADMIN_SEED_PASSWORD in your .env before running this script.');
-  process.exit(1);
+  const passwordHash = await hashPassword(password);
+  const created = writeTransaction(() => {
+    const existing = userModel.findByEmail(email);
+    if (existing?.role === 'admin') return false;
+    if (existing) throw new Error('This email belongs to a regular account. Choose a separate email for the admin.');
+    userModel.create({ name, email, passwordHash, role: 'admin' });
+    return true;
+  });
+  console.log(created ? `Admin account created: ${email}` : `Admin account already exists: ${email}`);
 }
 
-const existing = userModel.findByEmail(email);
-
-if (existing) {
-  db.prepare(`UPDATE users SET role = 'admin' WHERE email = ?`).run(email);
-  console.log(`Existing user ${email} promoted to admin.`);
-} else {
-  const passwordHash = bcrypt.hashSync(password, 10);
-  userModel.create({ name, email, passwordHash, role: 'admin' });
-  console.log(`Admin account created: ${email}`);
-}
+seedAdmin().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

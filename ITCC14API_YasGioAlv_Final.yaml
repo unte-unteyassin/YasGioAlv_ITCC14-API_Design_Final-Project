@@ -22,15 +22,16 @@
 openapi: 3.0.3
 info:
   title: XU EcoLab API
-  version: 1.1.0
+  version: 1.1.1
   description: >-
     REST API for XU EcoLab (LabWatch XU). XU COMPSTUD students, instructors,
     and staff submit energy-waste reports for computer laboratories. Lab
     technicians use admin accounts to manage laboratories and move reports
-    through verification and resolution. All API responses are JSON. Report
-    photos are uploaded to Cloudinary by the client; this API stores only the
-    resulting photo URL. Email notifications and analytics dashboards are
-    outside the required core scope.
+    through verification and resolution. Responses with bodies are JSON.
+    JSON request bodies are limited to 32 KB. Report photos are uploaded to
+    Cloudinary by the client, and this API stores the resulting photo URL.
+    Email notifications and analytics dashboards are outside the required
+    core scope.
   contact:
     name: YasGioAlv Group
 servers:
@@ -310,7 +311,8 @@ paths:
         Replaces the editable report fields. A regular user may update only
         their own report and only while its status is pending. Admins may
         moderate and delete any report but do not use this operation to bypass
-        the status workflow. The request must contain all ReportInput fields.
+        the status workflow. The request must contain all required ReportInput
+        fields. Omitting photoUrl or setting it to null clears the photo.
         Editing a report does not create, modify, or erase status-update
         history; it only updates the report's updatedAt timestamp. The report
         status and owner cannot be changed through this operation.
@@ -382,9 +384,11 @@ paths:
       description: >-
         Only an authenticated admin/lab technician may change report status.
         The only permitted transitions are pending -> verified and verified
-        -> resolved, in that order. Direct pending -> resolved transitions,
-        reverse transitions, and transitions from resolved are rejected with
-        409 Conflict. A non-empty note is required for every transition.
+        -> resolved, in that order. The target must be verified or resolved.
+        Other targets, including pending, return 400 Bad Request. A valid
+        target that cannot be reached from the current status (for example,
+        pending -> resolved or resolved -> verified) returns 409 Conflict.
+        A note is required for every transition.
         Each successful transition updates the report status and updatedAt,
         then appends one immutable StatusUpdate containing the admin, old and
         new statuses, note, and timestamp. Failed transitions create no history.
@@ -473,7 +477,7 @@ paths:
       tags: [Laboratories]
       summary: List laboratories
       description: >-
-        Returns all active computer laboratories. Any authenticated user may
+        Returns all registered computer laboratories. Any authenticated user may
         view this list to select a laboratory when submitting a report.
       operationId: listLaboratories
       parameters:
@@ -500,6 +504,8 @@ paths:
                   name: Computer Lab 3
                   building: ICT Building
                   floor: 2
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
@@ -775,6 +781,7 @@ components:
         email:
           type: string
           format: email
+          maxLength: 254
           example: juan@xu.edu.ph
         password:
           type: string
@@ -919,7 +926,8 @@ components:
           type: string
           format: uri
           nullable: true
-          description: Optional Cloudinary URL; null or omitted when no photo is attached
+          pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
+          description: Optional HTTP or HTTPS photo URL without embedded credentials. Use null or omit it for no photo.
           example: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
 
     Report:
