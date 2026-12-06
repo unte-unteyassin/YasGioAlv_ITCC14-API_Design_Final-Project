@@ -1,6 +1,6 @@
 const WASTE_TYPES = ['pc_monitor', 'air_conditioner', 'lights_fans', 'other_electronics', 'other'];
-const REPORT_STATUSES = ['pending', 'verified', 'resolved'];
-const STATUS_TRANSITION_TARGETS = ['verified', 'resolved'];
+const REPORT_STATUSES = ['pending', 'verified', 'resolved', 'rejected'];
+const STATUS_TRANSITION_TARGETS = ['verified', 'resolved', 'rejected'];
 
 function isNonEmptyString(value, { min = 1, max = Infinity } = {}) {
   return typeof value === 'string' && value.trim().length >= min && value.length <= max;
@@ -31,6 +31,26 @@ function isValidPhotoUrl(value) {
   }
 }
 
+// deviceCount: how many devices were left on, a whole number 1-100.
+function isValidDeviceCount(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 100;
+}
+
+// hoursLeftOn: reporter's estimate of how long the devices were left on.
+// More than 0 and at most 72 hours (a long weekend), in steps of 0.25 h.
+function isValidHoursLeftOn(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 72
+    && Number.isInteger(value * 4);
+}
+
+// observedAt: ISO 8601 date-time (with timezone) of when the waste was seen.
+// It may not be in the future (5 minutes of clock skew allowed).
+function isValidObservedAt(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(value)) return false;
+  const t = Date.parse(value);
+  return !Number.isNaN(t) && t <= Date.now() + 5 * 60 * 1000;
+}
+
 // Parses a positive integer from a path/query string. Returns null when invalid.
 function parsePositiveInt(value) {
   if (typeof value !== 'string' || !/^[1-9]\d*$/.test(value)) return null;
@@ -47,5 +67,8 @@ module.exports = {
   isValidLaboratoryCode,
   isValidFloor,
   isValidPhotoUrl,
+  isValidDeviceCount,
+  isValidHoursLeftOn,
+  isValidObservedAt,
   parsePositiveInt,
 };

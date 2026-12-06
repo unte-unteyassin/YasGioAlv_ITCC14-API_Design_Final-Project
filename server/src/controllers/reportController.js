@@ -2,25 +2,34 @@ const reportModel = require('../models/reportModel');
 const statusUpdateModel = require('../models/statusUpdateModel');
 const laboratoryModel = require('../models/laboratoryModel');
 const db = require('../config/db');
+const { DEFAULT_WATTS, ESTIMATE_BASIS } = require('../utils/energy');
 const {
   isNonEmptyString,
   isValidLaboratoryCode,
   isValidPhotoUrl,
+  isValidDeviceCount,
+  isValidHoursLeftOn,
+  isValidObservedAt,
   parsePositiveInt,
   WASTE_TYPES,
   REPORT_STATUSES,
   STATUS_TRANSITION_TARGETS,
 } = require('../utils/validators');
 
-// Only these two transitions are ever allowed, in this order.
-const ALLOWED_TRANSITIONS = { pending: 'verified', verified: 'resolved' };
+// The only allowed transitions. A pending report is either confirmed (verified)
+// or turned down as a false/duplicate report (rejected). Resolved and rejected
+// are final.
+const ALLOWED_TRANSITIONS = { pending: ['verified', 'rejected'], verified: ['resolved'] };
 
 function validateReportInput(body) {
-  const { laboratoryCode, wasteType, description, photoUrl } = body || {};
+  const { laboratoryCode, wasteType, description, photoUrl, deviceCount, hoursLeftOn, observedAt } = body || {};
   if (!isValidLaboratoryCode(laboratoryCode)) return 'laboratoryCode is required and must be valid.';
   if (!WASTE_TYPES.includes(wasteType)) return `wasteType must be one of: ${WASTE_TYPES.join(', ')}.`;
   if (!isNonEmptyString(description, { min: 5, max: 500 })) return 'description must be between 5 and 500 characters.';
   if (!isValidPhotoUrl(photoUrl)) return 'photoUrl must be an http(s) URL or null.';
+  if (!isValidDeviceCount(deviceCount)) return 'deviceCount must be a whole number from 1 to 100.';
+  if (!isValidHoursLeftOn(hoursLeftOn)) return 'hoursLeftOn must be a number above 0 and at most 72, in steps of 0.25.';
+  if (!isValidObservedAt(observedAt)) return 'observedAt must be an ISO 8601 date-time with a timezone, not in the future.';
   return null;
 }
 
@@ -83,7 +92,7 @@ function create(req, res) {
   const error = validateReportInput(req.body);
   if (error) return res.status(400).json({ error: 'Validation failed', details: error });
 
-  const { laboratoryCode, wasteType, description, photoUrl } = req.body;
+  const { laboratoryCode, wasteType, description, photoUrl, deviceCount, hoursLeftOn, observedAt } = req.body;
 
   if (!laboratoryModel.findByCode(laboratoryCode)) {
     return res.status(404).json({ error: 'Resource not found', details: 'laboratoryCode does not match an existing laboratory.' });
@@ -95,6 +104,9 @@ function create(req, res) {
     wasteType,
     description,
     photoUrl: photoUrl ?? null,
+    deviceCount,
+    hoursLeftOn,
+    observedAt: new Date(observedAt).toISOString(),
   });
 
   res.status(201).json(reportModel.toPublic(report));
@@ -120,12 +132,20 @@ function update(req, res) {
   const error = validateReportInput(req.body);
   if (error) return res.status(400).json({ error: 'Validation failed', details: error });
 
-  const { laboratoryCode, wasteType, description, photoUrl } = req.body;
+  const { laboratoryCode, wasteType, description, photoUrl, deviceCount, hoursLeftOn, observedAt } = req.body;
   if (!laboratoryModel.findByCode(laboratoryCode)) {
     return res.status(404).json({ error: 'Resource not found', details: 'laboratoryCode does not match an existing laboratory.' });
   }
 
-  const updated = reportModel.replace(report.id, { laboratoryCode, wasteType, description, photoUrl: photoUrl ?? null });
+  const updated = reportModel.replace(report.id, {
+    laboratoryCode,
+    wasteType,
+    description,
+    photoUrl: photoUrl ?? null,
+    deviceCount,
+    hoursLeftOn,
+    observedAt: new Date(observedAt).toISOString(),
+  });
   res.status(200).json(reportModel.toPublic(updated));
 }
 
@@ -161,14 +181,23 @@ function updateStatus(req, res) {
     return res.status(400).json({ error: 'Validation failed', details: 'note is required and must be 3 to 300 characters.' });
   }
 
-  const allowedNext = ALLOWED_TRANSITIONS[report.status];
-  if (!allowedNext || status !== allowedNext) {
+  const allowedNext = ALLOWED_TRANSITIONS[report.status] || [];
+  if (!allowedNext.includes(status)) {
     return res.status(409).json({ error: 'Conflict', details: `Cannot transition from ${report.status} to ${status}.` });
   }
 
   const updated = applyStatusChange({ report, status, adminId: req.user.id, note });
 
   res.status(200).json(reportModel.toPublic(updated));
+}
+
+// Energy dashboard data. Any logged-in user may read it.
+function summary(req, res) {
+  res.status(200).json({
+    basis: ESTIMATE_BASIS,
+    defaultWattsPerDevice: DEFAULT_WATTS,
+    ...reportModel.summary(),
+  });
 }
 
 function listStatusUpdates(req, res) {
@@ -179,4 +208,4 @@ function listStatusUpdates(req, res) {
   res.status(200).json(updates.map(statusUpdateModel.toPublic));
 }
 
-module.exports = { list, create, getOne, update, remove, updateStatus, listStatusUpdates };
+module.exports = { list, create, getOne, update, remove, updateStatus, listStatusUpdates, summary };

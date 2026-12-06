@@ -1,5 +1,6 @@
 const laboratoryModel = require('../models/laboratoryModel');
-const { isNonEmptyString, isValidLaboratoryCode, isValidFloor } = require('../utils/validators');
+const wattageModel = require('../models/wattageModel');
+const { isNonEmptyString, isValidLaboratoryCode, isValidFloor, WASTE_TYPES } = require('../utils/validators');
 
 function list(req, res) {
   const { building } = req.query;
@@ -81,4 +82,36 @@ function remove(req, res) {
   }
 }
 
-module.exports = { list, getOne, create, update, remove };
+// Watts per device type used for this lab's estimated kWh.
+function getWattages(req, res) {
+  const { laboratoryCode } = req.params;
+  if (!laboratoryModel.findByCode(laboratoryCode)) {
+    return res.status(404).json({ error: 'Resource not found', details: 'No laboratory matches the supplied code.' });
+  }
+  res.status(200).json(wattageModel.toPublic(laboratoryCode, wattageModel.effectiveFor(laboratoryCode)));
+}
+
+// Admin sets nameplate watts for some device types, e.g. { "air_conditioner": 1950 }.
+// A value of null goes back to the typical default. Types not sent are unchanged.
+function setWattages(req, res) {
+  const { laboratoryCode } = req.params;
+  if (!laboratoryModel.findByCode(laboratoryCode)) {
+    return res.status(404).json({ error: 'Resource not found', details: 'No laboratory matches the supplied code.' });
+  }
+  const body = req.body;
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length === 0) {
+    return res.status(400).json({ error: 'Validation failed', details: 'Send an object of wasteType: watts, e.g. { "air_conditioner": 1950 }.' });
+  }
+  for (const [wasteType, watts] of Object.entries(body)) {
+    if (!WASTE_TYPES.includes(wasteType)) {
+      return res.status(400).json({ error: 'Validation failed', details: `Keys must be one of: ${WASTE_TYPES.join(', ')}.` });
+    }
+    if (watts !== null && !(Number.isInteger(watts) && watts >= 1 && watts <= 10000)) {
+      return res.status(400).json({ error: 'Validation failed', details: 'watts must be a whole number from 1 to 10000, or null for the default.' });
+    }
+  }
+  wattageModel.setMany(laboratoryCode, body);
+  res.status(200).json(wattageModel.toPublic(laboratoryCode, wattageModel.effectiveFor(laboratoryCode)));
+}
+
+module.exports = { list, getOne, create, update, remove, getWattages, setWattages };

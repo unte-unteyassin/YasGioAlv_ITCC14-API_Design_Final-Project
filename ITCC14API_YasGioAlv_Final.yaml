@@ -27,18 +27,38 @@
 #    value outside StatusTransitionTarget and 409 only for a valid value that
 #    the current status does not allow.
 # 4. documented that interactive docs are served at /api/docs.
+
+# Revision 1.3.0 (energy estimate)
+# 1. reports now record what was seen: deviceCount, hoursLeftOn and observedAt
+#    (all required in ReportInput). Every report returns an energyEstimate:
+#    estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000.
+#    It is an estimate, not a meter reading, and is never derived from the photo;
+#    the photo is evidence only.
+# 2. added GET/PUT /laboratories/{laboratoryCode}/wattages so an admin can set
+#    each lab's real watts per device type (from the nameplate). Unset types use
+#    typical defaults.
+# 3. added GET /reports/summary: report counts and estimated kWh per laboratory
+#    and per waste type (verified and resolved reports only; rejected excluded).
+# 4. added the rejected status: pending -> rejected (note required) for false or
+#    duplicate reports. Rejected is final, like resolved.
 openapi: 3.0.3
 info:
   title: XU EcoLab API
-  version: 1.2.0
+  version: 1.3.0
   description: >-
     REST API for XU EcoLab (LabWatch XU). XU COMPSTUD students, instructors,
     and staff submit energy-waste reports for computer laboratories. Lab
     technicians use admin accounts to manage laboratories and move reports
     through verification and resolution. All API responses are JSON. Report
     photos are uploaded to Cloudinary by the client; this API stores only the
-    resulting photo URL. Email notifications and analytics dashboards are
-    outside the required core scope. Interactive documentation (Swagger UI)
+    resulting photo URL. The photo is evidence only: the API never reads
+    energy use from it. Each report also records how many devices were left
+    on and for about how many hours, and the API returns an ESTIMATED energy
+    waste in kWh = watts per device x deviceCount x hoursLeftOn / 1000, where
+    watts per device is the laboratory's nameplate value set by an admin or a
+    typical default. GET /reports/summary totals these estimates per
+    laboratory and waste type. Email notifications are outside the required
+    core scope. Interactive documentation (Swagger UI)
     is served by the running API at /api/docs, and the raw spec at
     /api/openapi.json.
   contact:
@@ -233,6 +253,13 @@ paths:
                     wasteType: air_conditioner
                     description: Air conditioner left running in an empty room.
                     photoUrl: null
+                    deviceCount: 2
+                    hoursLeftOn: 3
+                    observedAt: '2026-11-14T07:45:00Z'
+                    energyEstimate:
+                      wattsPerDevice: 900
+                      wattsSource: default
+                      estimatedKwh: 5.4
                     status: pending
                     createdAt: '2026-11-14T08:30:00Z'
                     updatedAt: '2026-11-14T08:30:00Z'
@@ -250,7 +277,10 @@ paths:
         Creates a report owned by the authenticated user. The server assigns
         the userId, pending status, and timestamps; clients cannot set these
         fields. laboratoryCode must identify an existing laboratory. wasteType
-        is exactly one allowed enum value. photoUrl is optional and may be null.
+        is exactly one allowed enum value. photoUrl is optional and may be null;
+        the photo is evidence only. deviceCount, hoursLeftOn and observedAt
+        describe what the reporter saw and are used for the energyEstimate in
+        the response (an estimate, not a measurement).
       operationId: createReport
       requestBody:
         required: true
@@ -263,6 +293,9 @@ paths:
               wasteType: air_conditioner
               description: AC still running although the room is empty.
               photoUrl: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+              deviceCount: 2
+              hoursLeftOn: 3
+              observedAt: '2026-11-14T15:45:00+08:00'
       responses:
         '201':
           description: Report created with pending status
@@ -277,6 +310,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T08:30:00Z'
@@ -286,6 +326,45 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /reports/summary:
+    get:
+      tags: [Reports]
+      summary: Estimated energy waste per laboratory and waste type
+      description: >-
+        Dashboard totals for any authenticated user. Rejected reports are
+        excluded. estimatedKwh only counts reports a technician has confirmed
+        (verified or resolved); pending reports are counted separately and add
+        no kWh until verified. All kWh values are estimates (watts per device x
+        deviceCount x hoursLeftOn / 1000), not meter readings, and photos are
+        not used in the calculation.
+      operationId: getReportSummary
+      responses:
+        '200':
+          description: Estimated energy waste totals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnergySummary'
+              example:
+                basis: Estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000. ...
+                defaultWattsPerDevice:
+                  pc_monitor: 150
+                  air_conditioner: 900
+                  lights_fans: 40
+                  other_electronics: 100
+                  other: 100
+                totals: { reports: 3, confirmedReports: 2, pendingReports: 1, estimatedKwh: 9.9 }
+                byLaboratory:
+                  - { laboratoryCode: ICT-LAB-03, name: Computer Lab 3, reports: 3, confirmedReports: 2, pendingReports: 1, estimatedKwh: 9.9 }
+                byWasteType:
+                  - { wasteType: air_conditioner, reports: 1, confirmedReports: 1, pendingReports: 0, estimatedKwh: 5.4 }
+                  - { wasteType: pc_monitor, reports: 2, confirmedReports: 1, pendingReports: 1, estimatedKwh: 4.5 }
+                  - { wasteType: lights_fans, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+                  - { wasteType: other_electronics, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+                  - { wasteType: other, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /reports/{reportId}:
     parameters:
@@ -308,6 +387,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: null
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T08:30:00Z'
@@ -336,8 +422,11 @@ paths:
             example:
               laboratoryCode: ICT-LAB-03
               wasteType: pc_monitor
-              description: Several computer monitors were left on after class.
+              description: Ten computer monitors were left on after class.
               photoUrl: null
+              deviceCount: 10
+              hoursLeftOn: 3
+              observedAt: '2026-11-14T15:45:00+08:00'
       responses:
         '200':
           description: Report replaced; status and status history remain unchanged
@@ -350,8 +439,15 @@ paths:
                 userId: 1
                 laboratoryCode: ICT-LAB-03
                 wasteType: pc_monitor
-                description: Several computer monitors were left on after class.
+                description: Ten computer monitors were left on after class.
                 photoUrl: null
+                deviceCount: 10
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 150
+                  wattsSource: default
+                  estimatedKwh: 4.5
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T09:00:00Z'
@@ -390,13 +486,13 @@ paths:
       - $ref: '#/components/parameters/ReportId'
     patch:
       tags: [Status Updates]
-      summary: Verify or resolve a report (admin only)
+      summary: Verify, reject or resolve a report (admin only)
       description: >-
         Only an authenticated admin/lab technician may change report status.
-        The only permitted transitions are pending -> verified and verified
-        -> resolved, in that order. Direct pending -> resolved transitions,
-        reverse transitions, and transitions from resolved are rejected with
-        409 Conflict. A non-empty note is required for every transition.
+        The only permitted transitions are pending -> verified, pending ->
+        rejected (for a false or duplicate report) and verified -> resolved.
+        Direct pending -> resolved transitions, reverse transitions, and any
+        transition from resolved or rejected are rejected with 409 Conflict. A non-empty note is required for every transition.
         Each successful transition updates the report status and updatedAt,
         then appends one immutable StatusUpdate containing the admin, old and
         new statuses, note, and timestamp. Failed transitions create no history.
@@ -413,6 +509,11 @@ paths:
                 value:
                   status: verified
                   note: Inspected the laboratory and confirmed the AC was left running.
+              reject:
+                summary: Reject a false or duplicate pending report
+                value:
+                  status: rejected
+                  note: Checked the lab; a class was still using it, so this was not waste.
               resolve:
                 summary: Resolve a verified report
                 value:
@@ -432,6 +533,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: null
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: verified
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T09:00:00Z'
@@ -621,7 +729,8 @@ paths:
         laboratory and all reports unchanged. An admin must first ensure that
         no reports reference the laboratory; report deletion follows the
         separately documented report deletion rules. No cascading deletion of
-        reports is performed when deleting a laboratory.
+        reports is performed when deleting a laboratory. The laboratory's
+        wattage settings are deleted with it.
       operationId: deleteLaboratory
       responses:
         '204':
@@ -634,6 +743,69 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /laboratories/{laboratoryCode}/wattages:
+    parameters:
+      - $ref: '#/components/parameters/LaboratoryCode'
+    get:
+      tags: [Laboratories]
+      summary: Get watts per device used for this laboratory's estimates
+      description: >-
+        Any authenticated user may read the values used for the energy
+        estimate. source is laboratory when an admin entered the nameplate
+        value, or default when the typical value is used.
+      operationId: getLaboratoryWattages
+      responses:
+        '200':
+          description: Watts per device for every waste type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LaboratoryWattages'
+              example:
+                laboratoryCode: ICT-LAB-03
+                wattsPerDevice:
+                  - { wasteType: pc_monitor, watts: 150, source: default }
+                  - { wasteType: air_conditioner, watts: 1950, source: laboratory }
+                  - { wasteType: lights_fans, watts: 40, source: default }
+                  - { wasteType: other_electronics, watts: 100, source: default }
+                  - { wasteType: other, watts: 100, source: default }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Laboratories]
+      summary: Set nameplate watts per device for a laboratory (admin only)
+      description: >-
+        The admin copies the rated watts from the device's nameplate or manual.
+        Only the waste types sent are changed; null resets one to the typical
+        default. New values apply to every estimate for this laboratory,
+        including existing reports. These values are deleted with the laboratory.
+      operationId: setLaboratoryWattages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WattageUpdate'
+            example:
+              air_conditioner: 1950
+      responses:
+        '200':
+          description: Updated watts per device for every waste type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LaboratoryWattages'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
 
 components:
   securitySchemes:
@@ -755,7 +927,7 @@ components:
     ReportStatus:
       type: string
       description: Current lifecycle state of a report.
-      enum: [pending, verified, resolved]
+      enum: [pending, verified, resolved, rejected]
       example: pending
 
     StatusTransitionTarget:
@@ -763,8 +935,8 @@ components:
       description: >-
         Allowed target statuses for PATCH /reports/{reportId}/status.
         The server additionally checks the current status: pending may become
-        verified, and verified may become resolved.
-      enum: [verified, resolved]
+        verified or rejected, and verified may become resolved.
+      enum: [verified, resolved, rejected]
       example: verified
 
     RegisterRequest:
@@ -921,7 +1093,7 @@ components:
     ReportInput:
       type: object
       additionalProperties: false
-      required: [laboratoryCode, wasteType, description]
+      required: [laboratoryCode, wasteType, description, deviceCount, hoursLeftOn, observedAt]
       properties:
         laboratoryCode:
           type: string
@@ -941,13 +1113,31 @@ components:
           type: string
           format: uri
           nullable: true
-          description: Optional Cloudinary URL; null or omitted when no photo is attached
+          description: Optional Cloudinary URL of a photo used as evidence only; null or omitted when no photo is attached
           example: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+        deviceCount:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: How many devices of this waste type were left on
+          example: 2
+        hoursLeftOn:
+          type: number
+          minimum: 0.25
+          maximum: 72
+          multipleOf: 0.25
+          description: Reporter's estimate of how many hours the devices were left on unused
+          example: 3
+        observedAt:
+          type: string
+          format: date-time
+          description: When the reporter saw the waste (ISO 8601 with timezone; not in the future)
+          example: '2026-11-14T15:45:00+08:00'
 
     Report:
       type: object
       additionalProperties: false
-      required: [id, userId, laboratoryCode, wasteType, description, status, createdAt, updatedAt]
+      required: [id, userId, laboratoryCode, wasteType, description, deviceCount, hoursLeftOn, observedAt, energyEstimate, status, createdAt, updatedAt]
       properties:
         id:
           type: integer
@@ -976,8 +1166,28 @@ components:
           type: string
           format: uri
           nullable: true
-          description: Optional Cloudinary URL; null or omitted when no photo is attached
+          description: Optional Cloudinary URL of a photo used as evidence only; null when no photo is attached
           example: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+        deviceCount:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: How many devices of this waste type were left on
+          example: 2
+        hoursLeftOn:
+          type: number
+          minimum: 0.25
+          maximum: 72
+          multipleOf: 0.25
+          description: Reporter's estimate of how many hours the devices were left on unused
+          example: 3
+        observedAt:
+          type: string
+          format: date-time
+          description: When the reporter saw the waste (ISO 8601 with timezone; not in the future)
+          example: '2026-11-14T07:45:00Z'
+        energyEstimate:
+          $ref: '#/components/schemas/EnergyEstimate'
         status:
           $ref: '#/components/schemas/ReportStatus'
         createdAt:
@@ -1023,7 +1233,7 @@ components:
           type: string
           minLength: 3
           maxLength: 300
-          description: Required explanation entered by the admin for every verification or resolution
+          description: Required explanation entered by the admin for every verification, rejection or resolution
           example: Inspected the laboratory and confirmed the AC was left running.
 
     StatusUpdate:
@@ -1056,3 +1266,137 @@ components:
           type: string
           format: date-time
           example: '2026-11-14T09:00:00Z'
+
+    EnergyEstimate:
+      type: object
+      additionalProperties: false
+      required: [wattsPerDevice, wattsSource, estimatedKwh]
+      description: >-
+        ESTIMATED energy wasted, not a meter reading and never read from the
+        photo. estimatedKwh = wattsPerDevice x deviceCount x hoursLeftOn / 1000.
+      properties:
+        wattsPerDevice:
+          type: integer
+          minimum: 1
+          description: Watts for one device of this type in this laboratory
+          example: 900
+        wattsSource:
+          type: string
+          enum: [laboratory, default]
+          description: laboratory = nameplate value set by an admin; default = typical value
+          example: default
+        estimatedKwh:
+          type: number
+          minimum: 0
+          description: Estimated kWh, rounded to 2 decimals
+          example: 5.4
+
+    WattageUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: >-
+        Nameplate watts per device for some waste types. Send null to go back
+        to the typical default. Types not sent are unchanged.
+      properties:
+        pc_monitor: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 150 }
+        air_conditioner: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 1950 }
+        lights_fans: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 40 }
+        other_electronics: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 100 }
+        other: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 100 }
+
+    LaboratoryWattages:
+      type: object
+      required: [laboratoryCode, wattsPerDevice]
+      properties:
+        laboratoryCode:
+          type: string
+          example: ICT-LAB-03
+        wattsPerDevice:
+          type: array
+          items:
+            type: object
+            required: [wasteType, watts, source]
+            properties:
+              wasteType:
+                $ref: '#/components/schemas/WasteType'
+              watts:
+                type: integer
+                minimum: 1
+                example: 1950
+              source:
+                type: string
+                enum: [laboratory, default]
+                example: laboratory
+
+    EnergyBucket:
+      type: object
+      required: [reports, confirmedReports, pendingReports, estimatedKwh]
+      properties:
+        reports:
+          type: integer
+          minimum: 0
+          description: Reports that are not rejected
+          example: 3
+        confirmedReports:
+          type: integer
+          minimum: 0
+          description: Verified or resolved reports
+          example: 2
+        pendingReports:
+          type: integer
+          minimum: 0
+          example: 1
+        estimatedKwh:
+          type: number
+          minimum: 0
+          description: Estimated kWh of confirmed reports only
+          example: 9.9
+
+    EnergySummary:
+      type: object
+      required: [basis, defaultWattsPerDevice, totals, byLaboratory, byWasteType]
+      properties:
+        basis:
+          type: string
+          description: Plain-language explanation of how the estimate is calculated
+          example: Estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000. ...
+        defaultWattsPerDevice:
+          type: object
+          description: Typical watts used when a laboratory has no nameplate value
+          additionalProperties:
+            type: integer
+          example:
+            pc_monitor: 150
+            air_conditioner: 900
+            lights_fans: 40
+            other_electronics: 100
+            other: 100
+        totals:
+          $ref: '#/components/schemas/EnergyBucket'
+        byLaboratory:
+          type: array
+          description: Sorted by estimatedKwh, highest first
+          items:
+            allOf:
+              - $ref: '#/components/schemas/EnergyBucket'
+              - type: object
+                required: [laboratoryCode, name]
+                properties:
+                  laboratoryCode:
+                    type: string
+                    example: ICT-LAB-03
+                  name:
+                    type: string
+                    example: Computer Lab 3
+        byWasteType:
+          type: array
+          description: One entry per waste type, sorted by estimatedKwh, highest first
+          items:
+            allOf:
+              - $ref: '#/components/schemas/EnergyBucket'
+              - type: object
+                required: [wasteType]
+                properties:
+                  wasteType:
+                    $ref: '#/components/schemas/WasteType'

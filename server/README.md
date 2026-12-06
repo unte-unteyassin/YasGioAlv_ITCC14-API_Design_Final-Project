@@ -56,12 +56,14 @@ server/
 │   │   └── errorHandler.js
 │   ├── utils/
 │   │   ├── jwt.js
+│   │   ├── energy.js          # default watts + estimated kWh formula
 │   │   └── validators.js
 │   ├── models/                # one file per table, raw SQL only
 │   │   ├── userModel.js
 │   │   ├── laboratoryModel.js
 │   │   ├── reportModel.js
-│   │   └── statusUpdateModel.js
+│   │   ├── statusUpdateModel.js
+│   │   └── wattageModel.js     # per-lab nameplate watts
 │   ├── controllers/            # request handling + business rules
 │   │   ├── authController.js
 │   │   ├── userController.js
@@ -85,14 +87,17 @@ server/
 | POST | /api/auth/login | public | returns JWT + user; 429 after too many attempts |
 | GET | /api/users/me | any user | |
 | GET | /api/reports | any user | filters: status, wasteType, laboratoryCode, mine, page, limit |
-| POST | /api/reports | any user | starts at status `pending` |
+| GET | /api/reports/summary | any user | estimated kWh per lab and per equipment type (verified/resolved only, rejected excluded) |
+| POST | /api/reports | any user | starts at status `pending`; needs deviceCount, hoursLeftOn, observedAt; response includes `energyEstimate` |
 | GET | /api/reports/:reportId | any user | |
 | PUT | /api/reports/:reportId | owner (pending only) or admin | |
 | DELETE | /api/reports/:reportId | owner (pending only) or admin | cascades status history |
-| PATCH | /api/reports/:reportId/status | admin only | pending→verified→resolved only; bad status value is 400, wrong order is 409 |
+| PATCH | /api/reports/:reportId/status | admin only | pending→verified→resolved, or pending→rejected; bad status value is 400, wrong order is 409 |
 | GET | /api/reports/:reportId/status-updates | any user | history, oldest first |
 | GET | /api/laboratories | any user | filter: building |
 | POST /PUT /DELETE | /api/laboratories... | admin only | delete blocked (409) while reports reference it |
+| GET | /api/laboratories/:code/wattages | any user | watts per device used for that lab's estimates |
+| PUT | /api/laboratories/:code/wattages | admin only | set nameplate watts, e.g. `{ "air_conditioner": 1950 }`; `null` resets to the default |
 
 | GET | /api/health | public | liveness check |
 | GET | /api/docs | public | Swagger UI |
@@ -101,3 +106,8 @@ server/
 All error responses share one shape: `{ "error": "...", "details": "..." }`.
 Invalid input anywhere (body fields, query filters, a non-numeric `reportId`,
 or malformed JSON) returns **400 Validation failed**.
+
+## Upgrading an existing database.sqlite
+No action needed. On start, the server detects a database made before the
+energy fields existed and upgrades the `reports` table in place, keeping every
+report and its history. Old reports get 1 device and 1 hour as placeholders.

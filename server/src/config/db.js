@@ -39,7 +39,11 @@ db.exec(`
     ),
     description TEXT NOT NULL,
     photo_url TEXT,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'resolved')),
+    -- Energy fields: what the reporter saw. Used only for the kWh ESTIMATE.
+    device_count INTEGER NOT NULL DEFAULT 1 CHECK (device_count BETWEEN 1 AND 100),
+    hours_left_on REAL NOT NULL DEFAULT 1 CHECK (hours_left_on > 0 AND hours_left_on <= 72),
+    observed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'resolved', 'rejected')),
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
@@ -54,6 +58,56 @@ db.exec(`
     note TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
+
+  -- Watts per device for each laboratory, copied by an admin from the device
+  -- nameplate. Missing rows mean "use the typical default" (utils/energy.js).
+  -- Deleted together with its laboratory.
+  CREATE TABLE IF NOT EXISTS lab_device_wattages (
+    laboratory_code TEXT NOT NULL REFERENCES laboratories(laboratory_code) ON DELETE CASCADE,
+    waste_type TEXT NOT NULL CHECK (
+      waste_type IN ('pc_monitor', 'air_conditioner', 'lights_fans', 'other_electronics', 'other')
+    ),
+    watts INTEGER NOT NULL CHECK (watts BETWEEN 1 AND 10000),
+    PRIMARY KEY (laboratory_code, waste_type)
+  );
 `);
+
+// Upgrade an older database.sqlite (made before the energy fields and the
+// 'rejected' status existed). SQLite cannot change a CHECK constraint in place,
+// so the reports table is rebuilt once and every existing row is copied over.
+// Old reports get device_count 1, hours_left_on 1 and observed_at = created_at.
+const reportColumns = db.prepare('PRAGMA table_info(reports)').all().map((c) => c.name);
+if (!reportColumns.includes('device_count')) {
+  db.pragma('foreign_keys = OFF');
+  db.transaction(() => {
+    db.exec(`
+      CREATE TABLE reports_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        laboratory_code TEXT NOT NULL REFERENCES laboratories(laboratory_code),
+        waste_type TEXT NOT NULL CHECK (
+          waste_type IN ('pc_monitor', 'air_conditioner', 'lights_fans', 'other_electronics', 'other')
+        ),
+        description TEXT NOT NULL,
+        photo_url TEXT,
+        -- Energy fields: what the reporter saw. Used only for the kWh ESTIMATE.
+        device_count INTEGER NOT NULL DEFAULT 1 CHECK (device_count BETWEEN 1 AND 100),
+        hours_left_on REAL NOT NULL DEFAULT 1 CHECK (hours_left_on > 0 AND hours_left_on <= 72),
+        observed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'verified', 'resolved', 'rejected')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      );
+      INSERT INTO reports_new (id, user_id, laboratory_code, waste_type, description, photo_url,
+                               observed_at, status, created_at, updated_at)
+        SELECT id, user_id, laboratory_code, waste_type, description, photo_url,
+               created_at, status, created_at, updated_at
+        FROM reports;
+      DROP TABLE reports;
+      ALTER TABLE reports_new RENAME TO reports;
+    `);
+  })();
+  db.pragma('foreign_keys = ON');
+}
 
 module.exports = db;
