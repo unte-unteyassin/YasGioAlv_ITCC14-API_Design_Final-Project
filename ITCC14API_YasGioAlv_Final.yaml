@@ -19,10 +19,18 @@
 # 7. made the reusable conflict response generic and removed an unsupported
 #    conflict response from report deletion.
 
+# Revision 1.2.0 (matches the Express backend in server/)
+# 1. added 429 Too Many Requests to POST /auth/login (login is rate limited).
+# 2. added 400 to GET/DELETE /reports/{reportId} and GET .../status-updates for
+#    a reportId that is not a positive integer; unknown ids are still 404.
+# 3. clarified that PATCH /reports/{reportId}/status returns 400 for a status
+#    value outside StatusTransitionTarget and 409 only for a valid value that
+#    the current status does not allow.
+# 4. documented that interactive docs are served at /api/docs.
 openapi: 3.0.3
 info:
   title: XU EcoLab API
-  version: 1.1.0
+  version: 1.2.0
   description: >-
     REST API for XU EcoLab (LabWatch XU). XU COMPSTUD students, instructors,
     and staff submit energy-waste reports for computer laboratories. Lab
@@ -30,7 +38,9 @@ info:
     through verification and resolution. All API responses are JSON. Report
     photos are uploaded to Cloudinary by the client; this API stores only the
     resulting photo URL. Email notifications and analytics dashboards are
-    outside the required core scope.
+    outside the required core scope. Interactive documentation (Swagger UI)
+    is served by the running API at /api/docs, and the raw spec at
+    /api/openapi.json.
   contact:
     name: YasGioAlv Group
 servers:
@@ -128,6 +138,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /users/me:
     get:
@@ -702,6 +714,16 @@ components:
           example:
             error: Conflict
             details: The supplied identifier may already be in use, or the requested operation conflicts with existing data.
+
+    TooManyRequests:
+      description: Too many login attempts from this client; try again later
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Too many requests
+            details: Too many login attempts. Please wait a few minutes and try again.
 
   schemas:
     Error:

@@ -1,5 +1,5 @@
 const laboratoryModel = require('../models/laboratoryModel');
-const { isNonEmptyString, isValidLaboratoryCode } = require('../utils/validators');
+const { isNonEmptyString, isValidLaboratoryCode, isValidFloor } = require('../utils/validators');
 
 function list(req, res) {
   const { building } = req.query;
@@ -28,6 +28,9 @@ function create(req, res) {
       details: 'laboratoryCode, name, and building are required and must be valid.',
     });
   }
+  if (!isValidFloor(floor)) {
+    return res.status(400).json({ error: 'Validation failed', details: 'floor must be a whole number from 0 to 100, or null.' });
+  }
 
   if (laboratoryModel.findByCode(laboratoryCode)) {
     return res.status(409).json({ error: 'Conflict', details: 'A laboratory with this code already exists.' });
@@ -47,6 +50,9 @@ function update(req, res) {
   const { name, building, floor } = req.body || {};
   if (!isNonEmptyString(name, { min: 2, max: 100 }) || !isNonEmptyString(building, { min: 2, max: 100 })) {
     return res.status(400).json({ error: 'Validation failed', details: 'name and building are required.' });
+  }
+  if (!isValidFloor(floor)) {
+    return res.status(400).json({ error: 'Validation failed', details: 'floor must be a whole number from 0 to 100, or null.' });
   }
 
   const lab = laboratoryModel.update(laboratoryCode, { name, building, floor: floor ?? null });
