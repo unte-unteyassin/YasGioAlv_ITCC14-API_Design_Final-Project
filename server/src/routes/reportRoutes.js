@@ -16,6 +16,8 @@ router.param('reportId', (req, res, next, value) => {
 });
 
 router.get('/', authenticate, reportController.list);
+// Must come before '/:reportId' so "summary" is not read as a report ID.
+router.get('/summary', authenticate, reportController.summary);
 router.post('/', authenticate, reportController.create);
 router.get('/:reportId', authenticate, reportController.getOne);
 router.put('/:reportId', authenticate, reportController.update);

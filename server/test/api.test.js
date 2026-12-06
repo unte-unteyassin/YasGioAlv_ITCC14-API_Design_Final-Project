@@ -16,7 +16,14 @@ const ADMIN = { name: 'Lab Admin', email: 'admin@test.io', password: 'AdminPass1
 const STUDENT = { name: 'Juan Dela Cruz', email: 'juan@test.io', password: 'StudentPass123' };
 const OTHER = { name: 'Maria Clara', email: 'maria@test.io', password: 'MariaPass123' };
 const LAB = { laboratoryCode: 'ICT-LAB-03', name: 'Computer Lab 3', building: 'ICT Building', floor: 2 };
-const REPORT = { laboratoryCode: 'ICT-LAB-03', wasteType: 'air_conditioner', description: 'AC left running in an empty room.' };
+const REPORT = {
+  laboratoryCode: 'ICT-LAB-03',
+  wasteType: 'air_conditioner',
+  description: 'AC left running in an empty room.',
+  deviceCount: 2,
+  hoursLeftOn: 3,
+  observedAt: '2026-01-15T18:30:00+08:00',
+};
 
 let adminToken;
 let studentToken;
@@ -193,6 +200,97 @@ test('status change: invalid value is 400, wrong order is 409, valid steps recor
   // Admin delete cascades the history.
   assert.equal((await request(app).delete(`/api/reports/${report.id}`).set(auth(adminToken))).status, 204);
   assert.equal((await request(app).get(`/api/reports/${report.id}/status-updates`).set(auth(adminToken))).status, 404);
+});
+
+test('rejecting a pending report needs a note and is final', async () => {
+  const report = await createReport(studentToken);
+  const url = `/api/reports/${report.id}/status`;
+  assert.equal((await request(app).patch(url).set(auth(adminToken)).send({ status: 'rejected' })).status, 400);
+  const rejected = await request(app).patch(url).set(auth(adminToken)).send({ status: 'rejected', note: 'Lab was in use, not waste.' });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.body.status, 'rejected');
+  assert.equal((await request(app).patch(url).set(auth(adminToken)).send({ status: 'verified', note: 'Changed my mind.' })).status, 409);
+  assert.equal((await request(app).put(`/api/reports/${report.id}`).set(auth(studentToken)).send(REPORT)).status, 409);
+  const list = await request(app).get('/api/reports?status=rejected').set(auth(studentToken));
+  assert.ok(list.body.data.some((r) => r.id === report.id));
+
+  // A verified report can no longer be rejected.
+  const other = await createReport(studentToken);
+  const otherUrl = `/api/reports/${other.id}/status`;
+  await request(app).patch(otherUrl).set(auth(adminToken)).send({ status: 'verified', note: 'Confirmed.' }).expect(200);
+  assert.equal((await request(app).patch(otherUrl).set(auth(adminToken)).send({ status: 'rejected', note: 'Too late.' })).status, 409);
+});
+
+// ---------- Energy estimate ----------
+
+test('energy fields are validated', async () => {
+  const cases = [
+    { deviceCount: 0 }, { deviceCount: 2.5 }, { deviceCount: 101 }, { deviceCount: '3' }, { deviceCount: undefined },
+    { hoursLeftOn: 0 }, { hoursLeftOn: 73 }, { hoursLeftOn: 1.1 }, { hoursLeftOn: '2' },
+    { observedAt: 'yesterday' }, { observedAt: '2026-01-15T18:30:00' }, { observedAt: '2999-01-01T00:00:00Z' },
+  ];
+  for (const change of cases) {
+    const res = await request(app).post('/api/reports').set(auth(studentToken)).send({ ...REPORT, ...change });
+    assert.equal(res.status, 400, `${JSON.stringify(change)} should be rejected`);
+  }
+});
+
+test('estimated kWh = watts per device x count x hours, using default watts', async () => {
+  const report = await createReport(studentToken, { ...REPORT, wasteType: 'pc_monitor', deviceCount: 10, hoursLeftOn: 3 });
+  assert.equal(report.deviceCount, 10);
+  assert.equal(report.hoursLeftOn, 3);
+  assert.equal(report.observedAt, '2026-01-15T10:30:00.000Z');
+  assert.deepEqual(report.energyEstimate, { wattsPerDevice: 150, wattsSource: 'default', estimatedKwh: 4.5 });
+});
+
+test('admins set nameplate watts per lab and the estimate uses them', async () => {
+  await request(app).post('/api/laboratories').set(auth(adminToken)).send({ ...LAB, laboratoryCode: 'WATT-LAB' }).expect(201);
+  const url = '/api/laboratories/WATT-LAB/wattages';
+
+  assert.equal((await request(app).put(url).set(auth(studentToken)).send({ air_conditioner: 1950 })).status, 403);
+  for (const body of [{}, { banana: 10 }, { air_conditioner: 0 }, { air_conditioner: 2.5 }, { air_conditioner: '1950' }]) {
+    assert.equal((await request(app).put(url).set(auth(adminToken)).send(body)).status, 400, JSON.stringify(body));
+  }
+  assert.equal((await request(app).get('/api/laboratories/NOPE/wattages').set(auth(adminToken))).status, 404);
+
+  const set = await request(app).put(url).set(auth(adminToken)).send({ air_conditioner: 1950 });
+  assert.equal(set.status, 200);
+  const ac = set.body.wattsPerDevice.find((w) => w.wasteType === 'air_conditioner');
+  assert.deepEqual(ac, { wasteType: 'air_conditioner', watts: 1950, source: 'laboratory' });
+
+  const report = await createReport(studentToken, { ...REPORT, laboratoryCode: 'WATT-LAB', deviceCount: 2, hoursLeftOn: 3 });
+  assert.deepEqual(report.energyEstimate, { wattsPerDevice: 1950, wattsSource: 'laboratory', estimatedKwh: 11.7 });
+
+  // null goes back to the default.
+  const reset = await request(app).put(url).set(auth(adminToken)).send({ air_conditioner: null });
+  assert.equal(reset.body.wattsPerDevice.find((w) => w.wasteType === 'air_conditioner').source, 'default');
+
+  // A lab with wattages but no reports can still be deleted; its wattages go with it.
+  await request(app).post('/api/laboratories').set(auth(adminToken)).send({ ...LAB, laboratoryCode: 'TEMP-LAB' }).expect(201);
+  await request(app).put('/api/laboratories/TEMP-LAB/wattages').set(auth(adminToken)).send({ pc_monitor: 200 }).expect(200);
+  assert.equal((await request(app).delete('/api/laboratories/TEMP-LAB').set(auth(adminToken))).status, 204);
+});
+
+test('summary totals only count verified or resolved reports and skip rejected ones', async () => {
+  await request(app).post('/api/laboratories').set(auth(adminToken)).send({ ...LAB, laboratoryCode: 'SUM-LAB' }).expect(201);
+  const base = { ...REPORT, laboratoryCode: 'SUM-LAB', wasteType: 'pc_monitor', deviceCount: 10, hoursLeftOn: 2 };
+  const a = await createReport(studentToken, base); // 3 kWh once verified
+  const b = await createReport(studentToken, base); // stays pending
+  const c = await createReport(studentToken, base); // rejected
+  await request(app).patch(`/api/reports/${a.id}/status`).set(auth(adminToken)).send({ status: 'verified', note: 'Seen.' }).expect(200);
+  await request(app).patch(`/api/reports/${c.id}/status`).set(auth(adminToken)).send({ status: 'rejected', note: 'Duplicate.' }).expect(200);
+  assert.ok(b.id);
+
+  assert.equal((await request(app).get('/api/reports/summary')).status, 401);
+  const res = await request(app).get('/api/reports/summary').set(auth(studentToken));
+  assert.equal(res.status, 200);
+  assert.match(res.body.basis, /estimate/i);
+  assert.match(res.body.basis, /Photos are evidence only/);
+  assert.equal(res.body.defaultWattsPerDevice.pc_monitor, 150);
+  const lab = res.body.byLaboratory.find((l) => l.laboratoryCode === 'SUM-LAB');
+  assert.deepEqual(lab, { laboratoryCode: 'SUM-LAB', name: LAB.name, reports: 2, confirmedReports: 1, pendingReports: 1, estimatedKwh: 3 });
+  assert.equal(res.body.byWasteType.length, 5);
+  assert.ok(res.body.totals.estimatedKwh >= 3);
 });
 
 // ---------- Docs, 404s, rate limit ----------

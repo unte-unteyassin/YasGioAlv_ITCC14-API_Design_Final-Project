@@ -8,7 +8,25 @@
 XU EcoLab lets students, instructors and staff report energy waste in the
 Computer Studies laboratories (an AC left running, monitors left on, and so on).
 Lab technicians (admins) manage the laboratory list and move each report from
-**pending → verified → resolved**, leaving a note at every step.
+**pending → verified → resolved** (or **pending → rejected** for a false report),
+leaving a note at every step.
+
+### How the energy estimate works
+Each report records the **number of devices** left on, the **hours** they were
+left on, and **when** it was seen. The app then shows an **estimated** energy
+waste:
+
+```
+estimated kWh = rated watts per device × number of devices × hours ÷ 1000
+```
+
+The rated watts come from the device nameplate, entered by an admin for each
+laboratory (Laboratories → Rated power). When none is entered, a typical value
+is used (PC + monitor 150 W, 1 HP aircon 900 W, light or fan 40 W, other 100 W).
+This is an **estimate, not a meter reading**. The photo is **evidence only**;
+it is never used to calculate energy. The **Energy Dashboard** totals the
+estimate per laboratory and per equipment type, counting only reports a
+technician has verified.
 
 ## What's in this repo
 | Path | What it is |
