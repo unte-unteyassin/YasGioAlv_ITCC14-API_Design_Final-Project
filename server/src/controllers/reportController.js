@@ -1,7 +1,16 @@
 const reportModel = require('../models/reportModel');
 const statusUpdateModel = require('../models/statusUpdateModel');
 const laboratoryModel = require('../models/laboratoryModel');
-const { isNonEmptyString, isValidLaboratoryCode, WASTE_TYPES } = require('../utils/validators');
+const db = require('../config/db');
+const {
+  isNonEmptyString,
+  isValidLaboratoryCode,
+  isValidPhotoUrl,
+  parsePositiveInt,
+  WASTE_TYPES,
+  REPORT_STATUSES,
+  STATUS_TRANSITION_TARGETS,
+} = require('../utils/validators');
 
 // Only these two transitions are ever allowed, in this order.
 const ALLOWED_TRANSITIONS = { pending: 'verified', verified: 'resolved' };
@@ -11,30 +20,58 @@ function validateReportInput(body) {
   if (!isValidLaboratoryCode(laboratoryCode)) return 'laboratoryCode is required and must be valid.';
   if (!WASTE_TYPES.includes(wasteType)) return `wasteType must be one of: ${WASTE_TYPES.join(', ')}.`;
   if (!isNonEmptyString(description, { min: 5, max: 500 })) return 'description must be between 5 and 500 characters.';
-  if (photoUrl !== undefined && photoUrl !== null && typeof photoUrl !== 'string') {
-    return 'photoUrl must be a string URL or null.';
-  }
+  if (!isValidPhotoUrl(photoUrl)) return 'photoUrl must be an http(s) URL or null.';
   return null;
 }
 
+// Checks GET /reports query parameters against the OpenAPI spec.
+// Returns { error } or { filters } with page/limit already parsed.
+function parseListQuery(query) {
+  const { status, wasteType, laboratoryCode, mine, page, limit } = query;
+  if (status !== undefined && !REPORT_STATUSES.includes(status)) {
+    return { error: `status must be one of: ${REPORT_STATUSES.join(', ')}.` };
+  }
+  if (wasteType !== undefined && !WASTE_TYPES.includes(wasteType)) {
+    return { error: `wasteType must be one of: ${WASTE_TYPES.join(', ')}.` };
+  }
+  if (laboratoryCode !== undefined && !isValidLaboratoryCode(laboratoryCode)) {
+    return { error: 'laboratoryCode must be 1-30 letters, digits, hyphens, or underscores.' };
+  }
+  if (mine !== undefined && mine !== 'true' && mine !== 'false') {
+    return { error: 'mine must be true or false.' };
+  }
+  const pageNum = page === undefined ? 1 : parsePositiveInt(page);
+  if (pageNum === null) return { error: 'page must be an integer of at least 1.' };
+  const limitNum = limit === undefined ? 20 : parsePositiveInt(limit);
+  if (limitNum === null || limitNum > 100) return { error: 'limit must be an integer from 1 to 100.' };
+
+  return { filters: { status, wasteType, laboratoryCode, mine: mine === 'true', page: pageNum, limit: limitNum } };
+}
+
+// Changing the status and writing its history row happen together or not at all.
+const applyStatusChange = db.transaction(({ report, status, adminId, note }) => {
+  const updated = reportModel.updateStatus(report.id, status);
+  statusUpdateModel.create({ reportId: report.id, adminId, oldStatus: report.status, newStatus: status, note });
+  return updated;
+});
+
 function list(req, res) {
-  const { status, wasteType, laboratoryCode, mine, page, limit } = req.query;
-  const pageNum = Math.max(parseInt(page, 10) || 1, 1);
-  const limitNum = Math.min(Math.max(parseInt(limit, 10) || 20, 1), 100);
+  const { error, filters } = parseListQuery(req.query);
+  if (error) return res.status(400).json({ error: 'Validation failed', details: error });
 
   const { data, total } = reportModel.list({
-    status,
-    wasteType,
-    laboratoryCode,
-    userId: mine === 'true' ? req.user.id : undefined,
-    page: pageNum,
-    limit: limitNum,
+    status: filters.status,
+    wasteType: filters.wasteType,
+    laboratoryCode: filters.laboratoryCode,
+    userId: filters.mine ? req.user.id : undefined,
+    page: filters.page,
+    limit: filters.limit,
   });
 
   res.status(200).json({
     data: data.map(reportModel.toPublic),
-    page: pageNum,
-    limit: limitNum,
+    page: filters.page,
+    limit: filters.limit,
     total,
   });
 }
@@ -114,8 +151,14 @@ function updateStatus(req, res) {
   if (!report) return res.status(404).json({ error: 'Resource not found', details: 'No report matches the supplied ID.' });
 
   const { status, note } = req.body || {};
-  if (!isNonEmptyString(note)) {
-    return res.status(400).json({ error: 'Validation failed', details: 'A non-empty note is required.' });
+  if (!STATUS_TRANSITION_TARGETS.includes(status)) {
+    return res.status(400).json({
+      error: 'Validation failed',
+      details: `status must be one of: ${STATUS_TRANSITION_TARGETS.join(', ')}.`,
+    });
+  }
+  if (!isNonEmptyString(note, { min: 3, max: 300 })) {
+    return res.status(400).json({ error: 'Validation failed', details: 'note is required and must be 3 to 300 characters.' });
   }
 
   const allowedNext = ALLOWED_TRANSITIONS[report.status];
@@ -123,14 +166,7 @@ function updateStatus(req, res) {
     return res.status(409).json({ error: 'Conflict', details: `Cannot transition from ${report.status} to ${status}.` });
   }
 
-  const updated = reportModel.updateStatus(report.id, status);
-  statusUpdateModel.create({
-    reportId: report.id,
-    adminId: req.user.id,
-    oldStatus: report.status,
-    newStatus: status,
-    note,
-  });
+  const updated = applyStatusChange({ report, status, adminId: req.user.id, note });
 
   res.status(200).json(reportModel.toPublic(updated));
 }
