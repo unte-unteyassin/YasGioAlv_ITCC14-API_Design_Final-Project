@@ -498,7 +498,7 @@ function Reports() {
                   <td className="num">{r.energyEstimate ? kwh(r.energyEstimate.estimatedKwh) : '—'}</td>
                   <td><Badge status={r.status} /></td>
                   <td className="nowrap">{fmtDate(r.createdAt)}<small className="dim">{fmtTime(r.createdAt)}</small></td>
-                  <td><Link className="rowlink" to={`/reports/${r.id}`}>{r.userId === user.id ? 'Manage' : 'View'}</Link></td>
+                  <td><Link className="rowlink" to={`/reports/${r.id}`}>{r.userId === user.id && r.status === 'pending' ? 'Manage' : 'View'}</Link></td>
                 </tr>
               ))}
             </tbody>
@@ -605,6 +605,18 @@ function ReportForm({ edit }) {
   }, [f.laboratoryCode]);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const w = (watts && watts[f.wasteType]) || { watts: DEFAULT_WATTS[f.wasteType], source: 'default' };
+  // Cloudinary's free plan accepts images up to 10 MB; check before uploading.
+  function pickPhoto(e) {
+    const picked = e.target.files[0] || null;
+    setError(null);
+    if (picked && !picked.type.startsWith('image/')) {
+      setError(new Error('Please choose an image file (JPG, PNG or WebP).')); e.target.value = ''; setFile(null); return;
+    }
+    if (picked && picked.size > 10 * 1024 * 1024) {
+      setError(new Error('The photograph must be 10 MB or smaller.')); e.target.value = ''; setFile(null); return;
+    }
+    setFile(picked);
+  }
   async function submit(e) {
     e.preventDefault();
     setBusy(true); setError(null);
@@ -618,7 +630,7 @@ function ReportForm({ edit }) {
         hoursLeftOn: Number(f.hoursLeftOn),
         observedAt: new Date(f.observedAt).toISOString(),
       };
-      if (file) body.photoUrl = await uploadPhoto(file);
+      if (file) { setBusy('photo'); body.photoUrl = await uploadPhoto(file); setBusy(true); }
       if (!body.photoUrl) delete body.photoUrl;
       const saved = edit ? await api.updateReport(id, body) : await api.createReport(body);
       if (edit) { toast('The report has been updated.'); nav(`/reports/${saved.id || id}`); }
@@ -656,7 +668,7 @@ function ReportForm({ edit }) {
           <input type="datetime-local" required max={toLocalInput()} value={f.observedAt} onChange={set('observedAt')} />
         </label>
         <label>Photograph (optional)
-          <input type="file" accept="image/*" disabled={!PHOTO_UPLOAD_ENABLED} onChange={(e) => setFile(e.target.files[0])} />
+          <input type="file" accept="image/*" disabled={!PHOTO_UPLOAD_ENABLED} onChange={pickPhoto} />
           {!PHOTO_UPLOAD_ENABLED && <small className="help">Photo upload is not configured. You can still submit a report without a photo.</small>}
           <small className="help">Serves as supporting evidence for the technician only.</small>
         </label>
@@ -668,7 +680,7 @@ function ReportForm({ edit }) {
         <div className="full">
           <EstimateBox wasteType={f.wasteType} watts={w.watts} source={w.source} deviceCount={Number(f.deviceCount)} hoursLeftOn={Number(f.hoursLeftOn)} compact />
         </div>
-        <button className="primary" disabled={busy}>{busy && <span className="spin" />}{busy ? 'Saving…' : edit ? 'Save changes' : 'Submit report'}</button>
+        <button className="primary" disabled={busy}>{busy && <span className="spin" />}{busy === 'photo' ? 'Uploading photograph…' : busy ? 'Saving…' : edit ? 'Save changes' : 'Submit report'}</button>
       </form>
     </>
   );
@@ -689,7 +701,7 @@ function ReportDetail() {
     api.history(id).then((h) => setHist(Array.isArray(h) ? h : h.data || [])).catch(() => {});
   }, [id]);
   useEffect(load, [load]);
-  if (!r) return error ? <Alert error={error} /> : <div className="loader" aria-label="Loading" />;
+  if (!r) return error ? <><Alert error={error} /><Link className="backlink" to="/reports">← Back to reports</Link></> : <div className="loader" aria-label="Loading" />;
   const own = r.userId === user.id;
   const actions = r.status === 'pending'
     ? [['verified', 'Verify report', 'primary'], ['rejected', 'Reject report', 'danger']]
@@ -706,6 +718,7 @@ function ReportDetail() {
   const e = r.energyEstimate || { wattsPerDevice: DEFAULT_WATTS[r.wasteType], wattsSource: 'default' };
   return (
     <section className="card detail">
+      <Link className="backlink" to="/reports">← Back to reports</Link>
       <div className="detailhead">
         <div>
           <p className="eyebrow">Report #{r.id}</p>
