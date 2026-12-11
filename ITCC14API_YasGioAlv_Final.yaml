@@ -41,10 +41,21 @@
 #    and per waste type (verified and resolved reports only; rejected excluded).
 # 4. added the rejected status: pending -> rejected (note required) for false or
 #    duplicate reports. Rejected is final, like resolved.
+
+# Revision 1.4.0 (two-step sign-in, XU accounts only)
+# 1. POST /auth/login no longer returns a token. After a correct password it
+#    emails a 6-digit one-time code and returns a LoginChallenge.
+# 2. added POST /auth/verify-code (challengeId + code -> AuthResponse with the
+#    JWT) and POST /auth/resend-code. Codes expire after 10 minutes, are stored
+#    hashed, work once, and lock after 5 wrong attempts; a new code can be
+#    requested every 60 seconds, at most 3 times per sign-in.
+# 3. register and login accept only @my.xu.edu.ph (students) and @xu.edu.ph
+#    (faculty, staff, laboratory technicians) email addresses (400 otherwise).
+#    Emails are case-insensitive and stored in lower case.
 openapi: 3.0.3
 info:
   title: XU EcoLab API
-  version: 1.3.0
+  version: 1.4.0
   description: >-
     REST API for XU EcoLab (LabWatch XU). XU COMPSTUD students, instructors,
     and staff submit energy-waste reports for computer laboratories. Lab
@@ -57,8 +68,12 @@ info:
     waste in kWh = watts per device x deviceCount x hoursLeftOn / 1000, where
     watts per device is the laboratory's nameplate value set by an admin or a
     typical default. GET /reports/summary totals these estimates per
-    laboratory and waste type. Email notifications are outside the required
-    core scope. Interactive documentation (Swagger UI)
+    laboratory and waste type. Only Xavier University accounts may register
+    or sign in: @my.xu.edu.ph for students and @xu.edu.ph for faculty, staff
+    and laboratory technicians. Signing in takes two steps: POST /auth/login
+    checks the password and emails a 6-digit one-time code, then
+    POST /auth/verify-code exchanges that code for the JWT. Report status
+    notifications by email are outside the required core scope. Interactive documentation (Swagger UI)
     is served by the running API at /api/docs, and the raw spec at
     /api/openapi.json.
   contact:
@@ -71,7 +86,7 @@ servers:
 
 tags:
   - name: Auth
-    description: User registration and login
+    description: User registration and two-step sign-in (password, then emailed code)
   - name: Users
     description: Authenticated account information
   - name: Reports
@@ -93,7 +108,10 @@ paths:
         Creates a regular user account. The client cannot choose a role.
         New registrations always receive role user. Admin accounts must be
         provisioned by the system/database or an authorized administrator;
-        public registration cannot create an admin account.
+        public registration cannot create an admin account. Only Xavier
+        University email addresses are accepted: @my.xu.edu.ph (students) or
+        @xu.edu.ph (faculty, staff and laboratory technicians). Any other
+        domain returns 400. Emails are case-insensitive and stored in lower case.
       operationId: registerUser
       security: []
       requestBody:
@@ -104,7 +122,7 @@ paths:
               $ref: '#/components/schemas/RegisterRequest'
             example:
               name: Juan Dela Cruz
-              email: juan@xu.edu.ph
+              email: juan.delacruz@my.xu.edu.ph
               password: <PLACEHOLDER_PASSWORD>
       responses:
         '201':
@@ -116,18 +134,32 @@ paths:
               example:
                 id: 1
                 name: Juan Dela Cruz
-                email: juan@xu.edu.ph
+                email: juan.delacruz@my.xu.edu.ph
                 role: user
                 createdAt: '2026-11-14T08:30:00Z'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: Missing or invalid fields, or an email address outside the XU domains
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Validation failed
+                details: Only Xavier University email addresses ending in @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff and laboratory technicians) may be used.
         '409':
           $ref: '#/components/responses/Conflict'
 
   /auth/login:
     post:
       tags: [Auth]
-      summary: Log in and receive an access token
+      summary: Step 1 of sign-in - check the password and email a one-time code
+      description: >-
+        Checks the email and password. When they are correct the server emails
+        a 6-digit one-time code to the account's address and returns a
+        LoginChallenge. No token is issued yet: send the code to
+        POST /auth/verify-code to receive the JWT. Signing in again cancels any
+        earlier code for the same account. Only @my.xu.edu.ph and @xu.edu.ph
+        addresses are accepted. Rate limited per client.
       operationId: loginUser
       security: []
       requestBody:
@@ -137,11 +169,47 @@ paths:
             schema:
               $ref: '#/components/schemas/LoginRequest'
             example:
-              email: juan@xu.edu.ph
+              email: juan.delacruz@my.xu.edu.ph
               password: <PLACEHOLDER_PASSWORD>
       responses:
         '200':
-          description: Login successful
+          description: Password accepted; a verification code was emailed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailUnavailable'
+
+  /auth/verify-code:
+    post:
+      tags: [Auth]
+      summary: Step 2 of sign-in - exchange the emailed code for an access token
+      description: >-
+        Returns the JWT when the code matches the challenge. A code expires
+        10 minutes after it is sent and works only once. After 5 wrong codes
+        the challenge is cancelled and the user must sign in again. An unknown,
+        used, expired or cancelled challenge returns 401.
+      operationId: verifyLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyCodeRequest'
+            example:
+              challengeId: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+              code: '482913'
+      responses:
+        '200':
+          description: Code accepted; sign-in complete
           content:
             application/json:
               schema:
@@ -151,15 +219,57 @@ paths:
                 user:
                   id: 1
                   name: Juan Dela Cruz
-                  email: juan@xu.edu.ph
+                  email: juan.delacruz@my.xu.edu.ph
                   role: user
                   createdAt: '2026-11-14T08:30:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: Wrong, expired or already used code, or an unknown challenge
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Authentication required
+                details: The verification code is incorrect. 4 attempts remaining.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/resend-code:
+    post:
+      tags: [Auth]
+      summary: Email a new code for the same sign-in
+      description: >-
+        Sends a new 6-digit code for an existing challenge. The previous code
+        stops working, the 10-minute expiry and the attempt count restart.
+        Allowed once every 60 seconds (429 with a Retry-After header before
+        that) and at most 3 times per sign-in.
+      operationId: resendLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendCodeRequest'
+            example:
+              challengeId: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+      responses:
+        '200':
+          description: A new code was emailed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginChallenge'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailUnavailable'
 
   /users/me:
     get:
@@ -176,7 +286,7 @@ paths:
               example:
                 id: 1
                 name: Juan Dela Cruz
-                email: juan@xu.edu.ph
+                email: juan.delacruz@my.xu.edu.ph
                 role: user
                 createdAt: '2026-11-14T08:30:00Z'
         '401':
@@ -814,7 +924,8 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: >-
-        JWT access token returned by POST /auth/login. Send it in the
+        JWT access token returned by POST /auth/verify-code (the second
+        sign-in step, after POST /auth/login). Send it in the
         Authorization header as Bearer <token>. Admin-only operations require
         the authenticated token to have role admin.
 
@@ -887,8 +998,18 @@ components:
             error: Conflict
             details: The supplied identifier may already be in use, or the requested operation conflicts with existing data.
 
+    EmailUnavailable:
+      description: The verification email could not be sent (SMTP error); try again later
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Service unavailable
+            details: The verification email could not be sent. Please try again in a few minutes.
+
     TooManyRequests:
-      description: Too many login attempts from this client; try again later
+      description: Too many sign-in, code or resend attempts from this client; try again later
       content:
         application/json:
           schema:
@@ -953,7 +1074,9 @@ components:
           type: string
           format: email
           maxLength: 254
-          example: juan@xu.edu.ph
+          pattern: '^[^\s@]+@(my\.)?xu\.edu\.ph$'
+          description: Xavier University address only - @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff, laboratory technicians). Case-insensitive.
+          example: juan.delacruz@my.xu.edu.ph
         password:
           type: string
           format: password
@@ -969,13 +1092,77 @@ components:
         email:
           type: string
           format: email
-          example: juan@xu.edu.ph
+          maxLength: 254
+          pattern: '^[^\s@]+@(my\.)?xu\.edu\.ph$'
+          description: Xavier University address only - @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff, laboratory technicians). Case-insensitive.
+          example: juan.delacruz@my.xu.edu.ph
         password:
           type: string
           format: password
           minLength: 1
           maxLength: 128
           example: <PLACEHOLDER_PASSWORD>
+
+    LoginChallenge:
+      type: object
+      required: [verificationRequired, challengeId, email, expiresAt, expiresInSeconds, resendAvailableInSeconds, resendsRemaining, message]
+      properties:
+        verificationRequired:
+          type: boolean
+          description: Always true; the client must now ask for the emailed code
+          example: true
+        challengeId:
+          type: string
+          description: Identifies this sign-in attempt; send it with the code
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+        email:
+          type: string
+          description: Masked address the code was sent to
+          example: ju***@my.xu.edu.ph
+        expiresAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T08:10:00.000Z'
+        expiresInSeconds:
+          type: integer
+          example: 600
+        resendAvailableInSeconds:
+          type: integer
+          description: Seconds until POST /auth/resend-code is allowed
+          example: 60
+        resendsRemaining:
+          type: integer
+          example: 3
+        message:
+          type: string
+          example: A 6-digit verification code has been sent to ju***@my.xu.edu.ph.
+
+    VerifyCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [challengeId, code]
+      properties:
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: The 6-digit code from the email (a string, so leading zeros are kept)
+          example: '482913'
+
+    ResendCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [challengeId]
+      properties:
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
 
     AuthResponse:
       type: object
@@ -1002,7 +1189,7 @@ components:
         email:
           type: string
           format: email
-          example: juan@xu.edu.ph
+          example: juan.delacruz@my.xu.edu.ph
         role:
           $ref: '#/components/schemas/UserRole'
         createdAt:

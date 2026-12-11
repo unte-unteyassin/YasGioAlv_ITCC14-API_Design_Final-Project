@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, Fragment }
 import { Routes, Route, Navigate, Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   api, setToken, getToken, uploadPhoto, estimateKwh,
-  WASTE_TYPES, EQUIPMENT_NOUN, STATUSES, STATUS_TEXT, DEFAULT_WATTS, USE_MOCK,
+  WASTE_TYPES, EQUIPMENT_NOUN, STATUSES, STATUS_TEXT, DEFAULT_WATTS, USE_MOCK, isXuEmail, XU_EMAIL_HINT,
 } from './api.js';
 
 const Auth = createContext(null);
@@ -242,37 +242,197 @@ function Aside() {
   );
 }
 
-function AuthForm({ mode }) {
+// Six single-digit boxes for the emailed code. Typing moves to the next box,
+// Backspace moves back, and pasting a whole code fills every box.
+function CodeInput({ value, onChange, disabled, invalid }) {
+  const digits = Array.from({ length: 6 }, (_, i) => value[i] || '');
+  const boxes = [];
+  const focus = (i) => boxes[Math.max(0, Math.min(5, i))]?.focus();
+  // Boxes fill left to right, so a digit typed past the end goes to the first empty box.
+  function put(i, text) {
+    const clean = text.replace(/\D/g, '');
+    if (!clean) return;
+    const at = Math.min(i, value.length);
+    const next = clean.length === 1
+      ? value.slice(0, at) + clean + value.slice(at + 1)
+      : (value.slice(0, at) + clean).slice(0, 6);
+    onChange(next);
+    focus(clean.length === 1 ? at + 1 : next.length);
+  }
+  function key(i, e) {
+    if (e.key === 'Backspace') {
+      e.preventDefault();
+      if (digits[i]) onChange(value.slice(0, i) + value.slice(i + 1));
+      else if (i > 0) { onChange(value.slice(0, i - 1) + value.slice(i)); focus(i - 1); }
+    } else if (e.key === 'ArrowLeft') focus(i - 1);
+    else if (e.key === 'ArrowRight') focus(i + 1);
+  }
+  return (
+    <div className={`codeboxes${invalid ? ' invalid' : ''}`} role="group" aria-label="Verification code">
+      {digits.map((d, i) => (
+        <input
+          key={i}
+          ref={(el) => { boxes[i] = el; }}
+          className={d ? 'filled' : ''}
+          style={{ animationDelay: `${i * 60}ms` }}
+          inputMode="numeric"
+          autoComplete={i === 0 ? 'one-time-code' : 'off'}
+          maxLength={6}
+          aria-label={`Digit ${i + 1}`}
+          value={d}
+          disabled={disabled}
+          autoFocus={i === 0}
+          onChange={(e) => put(i, e.target.value)}
+          onPaste={(e) => { e.preventDefault(); put(0, e.clipboardData.getData('text')); }}
+          onKeyDown={(e) => key(i, e)}
+          onFocus={(e) => e.target.select()}
+        />
+      ))}
+    </div>
+  );
+}
+
+const mmss = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+
+// Counts down to a timestamp once per second.
+function useSecondsLeft(until) {
+  const calc = () => Math.max(0, Math.ceil((until - Date.now()) / 1000));
+  const [left, setLeft] = useState(calc);
+  useEffect(() => {
+    setLeft(calc());
+    const t = setInterval(() => setLeft(calc()), 1000);
+    return () => clearInterval(t);
+  }, [until]); // eslint-disable-line react-hooks/exhaustive-deps
+  return left;
+}
+
+function VerifyStep({ challenge, onChallenge, onBack }) {
   const { signIn } = useAuth();
   const nav = useNavigate();
+  const toast = useToast();
+  const [code, setCode] = useState('');
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
+  const expiresIn = useSecondsLeft(challenge.receivedAt + challenge.expiresInSeconds * 1000);
+  const resendIn = useSecondsLeft(challenge.receivedAt + challenge.resendAvailableInSeconds * 1000);
+
+  async function verify(value = code) {
+    if (value.length !== 6 || busy) return;
+    setError(null); setBusy(true);
+    try {
+      const res = await api.verifyCode({ challengeId: challenge.challengeId, code: value });
+      await signIn(res.token);
+      nav('/reports');
+    } catch (err) {
+      setError(err); setCode('');
+      setBusy(false);
+    }
+  }
+  async function resend() {
+    setError(null); setResending(true);
+    try {
+      const res = await api.resendCode({ challengeId: challenge.challengeId });
+      onChallenge({ ...res, receivedAt: Date.now() });
+      setCode('');
+      toast(res.message, 'success');
+    } catch (err) { setError(err); } finally { setResending(false); }
+  }
+  function change(v) {
+    setCode(v);
+    if (v.length === 6) verify(v);
+  }
+
+  return (
+    <form className="card narrow authcard verifycard" onSubmit={(e) => { e.preventDefault(); verify(); }}>
+      <div className="mailicon" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="48" height="48"><rect x="6" y="11" width="36" height="26" rx="4" /><path d="M7 13l17 13 17-13" /></svg>
+      </div>
+      <h2>Verify Your Identity</h2>
+      <p className="sub">
+        For your security, a 6-digit verification code has been sent to <strong>{challenge.email}</strong>.
+        Please enter it below to complete your sign-in.
+      </p>
+      {challenge.demoCode && (
+        <p className="democode">Demonstration mode: no email is sent. Your code is <strong>{challenge.demoCode}</strong>.</p>
+      )}
+      <Alert error={error} />
+      <CodeInput value={code} onChange={change} disabled={busy || expiresIn === 0} invalid={Boolean(error)} key={challenge.expiresAt} />
+      <p className={`expiry${expiresIn <= 60 ? ' soon' : ''}`}>
+        {expiresIn > 0 ? <>The code expires in <strong>{mmss(expiresIn)}</strong>.</> : 'The code has expired. Please request a new code.'}
+      </p>
+      <button className="primary block" disabled={busy || code.length !== 6 || expiresIn === 0}>
+        {busy && <span className="spin" />}Verify and sign in
+      </button>
+      <div className="verifyactions">
+        <button type="button" className="linkbtn" onClick={resend}
+          disabled={resending || resendIn > 0 || challenge.resendsRemaining <= 0}>
+          {resending && <span className="spin" />}
+          {challenge.resendsRemaining <= 0 ? 'No more codes can be sent' : resendIn > 0 ? `Resend code in ${mmss(resendIn)}` : 'Resend code'}
+        </button>
+        <button type="button" className="linkbtn" onClick={onBack}>Use a different account</button>
+      </div>
+      <p className="help center">Did not receive the email? Please check your spam or junk folder.</p>
+    </form>
+  );
+}
+
+function AuthForm({ mode }) {
   const [f, setF] = useState({ name: '', email: '', password: '' });
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [challenge, setChallenge] = useState(null);
+  const [touched, setTouched] = useState(false);
   const reg = mode === 'register';
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const emailBad = touched && f.email.trim() !== '' && !isXuEmail(f.email);
+  useEffect(() => { setChallenge(null); setError(null); }, [mode]);
+
   async function submit(e) {
     e.preventDefault();
+    setTouched(true);
+    if (!isXuEmail(f.email)) { setError({ message: 'Invalid email address', details: XU_EMAIL_HINT }); return; }
     setError(null); setBusy(true);
     try {
-      if (reg) await api.register(f);
-      const res = await api.login({ email: f.email, password: f.password });
-      await signIn(res.token);
-      nav('/reports');
+      const email = f.email.trim().toLowerCase();
+      if (reg) await api.register({ ...f, email });
+      const res = await api.login({ email, password: f.password });
+      setChallenge({ ...res, receivedAt: Date.now() });
     } catch (err) { setError(err); } finally { setBusy(false); }
   }
+
+  if (challenge) {
+    return (
+      <div className="split">
+        <Hero />
+        <VerifyStep challenge={challenge} onChallenge={setChallenge}
+          onBack={() => { setChallenge(null); setF({ ...f, password: '' }); }} />
+      </div>
+    );
+  }
+
   return (
     <div className="split">
       <Hero />
-      <form className="card narrow authcard" onSubmit={submit}>
+      <form className="card narrow authcard" onSubmit={submit} noValidate>
         <h2>{reg ? 'Create an Account' : 'Sign In'}</h2>
-        <p className="sub">{reg ? 'Register with your University email address to begin submitting reports.' : 'Sign in with your University email address to continue.'}</p>
+        <p className="sub">{reg
+          ? 'Registration is open to Xavier University students, faculty, staff and laboratory technicians.'
+          : 'Sign in with your Xavier University email address. A verification code will be sent to your inbox.'}</p>
         <Alert error={error} />
         {reg && <label>Full name<input required autoComplete="name" value={f.name} onChange={set('name')} /></label>}
-        <label>Email address<input type="email" required autoComplete="email" value={f.email} onChange={set('email')} /></label>
+        <label>University email address
+          <input type="email" required autoComplete="email" placeholder="name@my.xu.edu.ph"
+            className={emailBad ? 'bad' : ''} aria-invalid={emailBad}
+            value={f.email} onChange={set('email')} onBlur={() => setTouched(true)} />
+          <small className={`help${emailBad ? ' warn' : ''}`}>
+            {emailBad ? 'Only @my.xu.edu.ph and @xu.edu.ph addresses are accepted.' : 'Students: @my.xu.edu.ph · Faculty, staff and laboratory technicians: @xu.edu.ph'}
+          </small>
+        </label>
         <label>Password<input type="password" required minLength={reg ? 8 : 1} autoComplete={reg ? 'new-password' : 'current-password'} value={f.password} onChange={set('password')} />
           {reg && <small className="help">Use at least 8 characters.</small>}
         </label>
-        <button className="primary block" disabled={busy}>{busy && <span className="spin" />}{reg ? 'Create account' : 'Sign in'}</button>
+        <button className="primary block" disabled={busy}>{busy && <span className="spin" />}{reg ? 'Create account and continue' : 'Continue'}</button>
         <p className="swap">{reg ? <>Already registered? <Link to="/login">Sign in</Link></> : <>Do not have an account? <Link to="/register">Create one</Link></>}</p>
       </form>
     </div>
@@ -787,7 +947,7 @@ export default function App() {
       <ToastProvider>
         <DialogProvider>
           <Nav />
-          {USE_MOCK && <div className="demo">Demonstration mode: no server is connected. Administrator: admin@xu.edu.ph / admin12345 · Reporter: student@xu.edu.ph / student12345</div>}
+          {USE_MOCK && <div className="demo">Demonstration mode: no server is connected. Administrator: admin@xu.edu.ph / admin12345 · Reporter: student@my.xu.edu.ph / student12345</div>}
           <main>
             {/* The key restarts the page-enter animation on every route change. */}
             <div className="page" key={location.pathname}>

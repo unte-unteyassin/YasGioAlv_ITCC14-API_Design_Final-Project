@@ -8,7 +8,7 @@ function create({ name, email, passwordHash, role = 'user' }) {
 }
 
 function findByEmail(email) {
-  return db.prepare(`SELECT * FROM users WHERE email = ?`).get(email);
+  return db.prepare(`SELECT * FROM users WHERE lower(email) = lower(?)`).get(email);
 }
 
 function findById(id) {

@@ -28,6 +28,8 @@ async function request(path, { method = 'GET', body, params } = {}) {
 const realApi = {
   register: (b) => request('/auth/register', { method: 'POST', body: b }),
   login: (b) => request('/auth/login', { method: 'POST', body: b }),
+  verifyCode: (b) => request('/auth/verify-code', { method: 'POST', body: b }),
+  resendCode: (b) => request('/auth/resend-code', { method: 'POST', body: b }),
   me: () => request('/users/me'),
   reports: (params) => request('/reports', { params }),
   report: (id) => request(`/reports/${id}`),
@@ -58,6 +60,15 @@ export async function uploadPhoto(file) {
   if (!res.ok) throw new Error(data.error?.message || 'Photo upload failed.');
   return data.secure_url;
 }
+
+// Only Xavier University accounts may use XU EcoLab. Must match
+// server/src/utils/validators.js (the server checks this too).
+export const XU_DOMAINS = ['my.xu.edu.ph', 'xu.edu.ph'];
+export const XU_EMAIL_HINT = 'Use your Xavier University email address: @my.xu.edu.ph for students, or @xu.edu.ph for faculty, staff and laboratory technicians.';
+export const isXuEmail = (email) => {
+  const e = String(email || '').trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+$/.test(e) && XU_DOMAINS.includes(e.split('@').pop());
+};
 
 export const WASTE_TYPES = {
   pc_monitor: 'Computer and Monitor',
@@ -92,7 +103,7 @@ export const estimateKwh = (watts, count, hours) =>
   (watts && count && hours ? Math.round(((watts * count * hours) / 1000) * 100) / 100 : 0);
 
 // ---------- Demo mock API (no backend needed) ----------
-const KEY = 'ecolab_mock_v2';
+const KEY = 'ecolab_mock_v3';
 const now = () => new Date().toISOString();
 const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
 function db() {
@@ -105,7 +116,7 @@ function db() {
     seq: 20,
     users: [
       { id: 1, name: 'Laboratory Technician', email: 'admin@xu.edu.ph', password: 'admin12345', role: 'admin', createdAt: now() },
-      { id: 2, name: 'Demo Student', email: 'student@xu.edu.ph', password: 'student12345', role: 'user', createdAt: now() },
+      { id: 2, name: 'Demo Student', email: 'student@my.xu.edu.ph', password: 'student12345', role: 'user', createdAt: now() },
     ],
     labs: ['A', 'B', 'C', 'D', 'E', 'F'].map((c, i) => ({ laboratoryCode: c, name: `Computer Laboratory ${c}`, building: 'Computer Studies Building', floor: (i % 3) + 1 })),
     wattages: { A: { air_conditioner: 1950 } },
@@ -151,10 +162,27 @@ function checkEnergy(b) {
   if (!(b.hoursLeftOn > 0 && b.hoursLeftOn <= 72)) fail('The duration must be more than 0 and at most 72 hours.');
   if (!b.observedAt || Date.parse(b.observedAt) > Date.now() + 300000) fail('The date and time observed may not be in the future.');
 }
+// Demo-mode sign-in codes (kept in memory only). There is no email in demo
+// mode, so the code is returned as demoCode and shown on screen.
+const challenges = {};
+const mask = (e) => { const [l, dom] = e.split('@'); return `${l.slice(0, 2)}***@${dom}`; };
+function newChallenge(u, id = Math.random().toString(36).slice(2), resends = 0) {
+  const code = String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
+  challenges[id] = { userId: u.id, code, expiresAt: Date.now() + 600000, attempts: 0, resends, sentAt: Date.now() };
+  return {
+    verificationRequired: true, challengeId: id, email: mask(u.email), expiresAt: new Date(challenges[id].expiresAt).toISOString(),
+    expiresInSeconds: 600, resendAvailableInSeconds: 60, resendsRemaining: 3 - resends, demoCode: code,
+    message: `A 6-digit verification code has been sent to ${mask(u.email)}.`,
+  };
+}
+const NOT_XU = 'Only Xavier University email addresses ending in @my.xu.edu.ph or @xu.edu.ph may be used.';
+
 const NEXT = { pending: ['verified', 'rejected'], verified: ['resolved'] };
 
 const mockApi = {
   register: async ({ name, email, password }) => {
+    if (!isXuEmail(email)) fail(NOT_XU);
+    email = email.trim().toLowerCase();
     const d = db();
     if (d.users.some((u) => u.email.toLowerCase() === email.toLowerCase())) fail('This email address is already registered.');
     const u = { id: ++d.seq, name, email, password, role: 'user', createdAt: now() };
@@ -162,8 +190,32 @@ const mockApi = {
   },
   login: async ({ email, password }) => {
     const u = db().users.find((x) => x.email.toLowerCase() === email.toLowerCase() && x.password === password);
+    if (!isXuEmail(email)) fail(NOT_XU);
     if (!u) fail('The email address or password is incorrect.');
+    return newChallenge(u);
+  },
+  verifyCode: async ({ challengeId, code }) => {
+    const c = challenges[challengeId];
+    if (!c) fail('This verification request has expired or is no longer valid. Please sign in again.');
+    if (c.expiresAt < Date.now()) fail('This verification code has expired. Please request a new code.');
+    if (c.code !== code) {
+      c.attempts += 1;
+      const left = 5 - c.attempts;
+      if (left <= 0) { delete challenges[challengeId]; fail('Too many incorrect codes were entered. Please sign in again to receive a new code.'); }
+      fail(`The verification code is incorrect. ${left} ${left === 1 ? 'attempt' : 'attempts'} remaining.`);
+    }
+    delete challenges[challengeId];
+    const u = db().users.find((x) => x.id === c.userId);
     return { token: `mock-${u.id}`, user: strip(u) };
+  },
+  resendCode: async ({ challengeId }) => {
+    const c = challenges[challengeId];
+    if (!c) fail('This verification request has expired or is no longer valid. Please sign in again.');
+    if (c.resends >= 3) fail('The maximum number of codes for this sign-in has been sent. Please sign in again.');
+    const wait = Math.ceil((c.sentAt + 60000 - Date.now()) / 1000);
+    if (wait > 0) fail(`Please wait ${wait} seconds before requesting a new code.`);
+    const u = db().users.find((x) => x.id === c.userId);
+    return { ...newChallenge(u, challengeId, c.resends + 1), message: `A new verification code has been sent to ${mask(u.email)}.` };
   },
   me: async () => strip(current(db())),
   reports: async ({ status, wasteType, laboratoryCode, mine, page = 1, limit = 10 } = {}) => {
