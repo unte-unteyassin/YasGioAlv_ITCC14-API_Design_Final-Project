@@ -5,7 +5,8 @@ process.env.JWT_SECRET = 'test-secret-that-is-long-enough';
 process.env.NODE_ENV = 'test';
 process.env.LOGIN_RATE_LIMIT_MAX = '30';
 process.env.CODE_RATE_LIMIT_MAX = '200';
-delete process.env.SMTP_HOST; // never send real email from tests: codes go to mailer.devOutbox
+delete process.env.SMTP_HOST;
+delete process.env.BREVO_API_KEY; // never send real email from tests: codes go to mailer.devOutbox
 
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');

@@ -25,6 +25,13 @@ const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
 
 const app = express();
 
+// On a host such as Render the app sits behind a proxy. Trust its
+// X-Forwarded-For header so the login rate limit counts each visitor's real IP
+// instead of treating everyone as the proxy. Render sets RENDER=true itself.
+if (process.env.TRUST_PROXY || process.env.RENDER) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY) || 1);
+}
+
 app.use(cors({ origin: allowedOrigins }));
 app.use(express.json({ limit: '100kb' }));
 
@@ -40,6 +47,16 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/laboratories', laboratoryRoutes);
 app.use('/api/reports', reportRoutes);
+
+// In production the built React frontend (npm run build -> dist/) is served by
+// this same server, so the site and the API share one URL and need no CORS.
+const DIST_PATH = process.env.FRONTEND_DIST || path.join(__dirname, '..', '..', 'dist');
+if (fs.existsSync(path.join(DIST_PATH, 'index.html'))) {
+  app.use(express.static(DIST_PATH));
+  // The frontend uses hash routes (/#/reports), so every other non-API GET
+  // just needs index.html.
+  app.get(/^\/(?!api(\/|$)).*/, (req, res) => res.sendFile(path.join(DIST_PATH, 'index.html')));
+}
 
 app.use(notFound);
 app.use(errorHandler);

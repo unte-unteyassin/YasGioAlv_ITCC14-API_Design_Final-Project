@@ -1,11 +1,40 @@
-// Sends the one-time sign-in code by email through SMTP (for example a Gmail
-// account with an app password). When SMTP_HOST is not set (local demo, tests)
-// no email is sent: the code is printed in the server console instead.
+// Sends the one-time sign-in code by email, in one of two ways:
+//  - BREVO_API_KEY set: through Brevo's HTTP email API (works on hosts such as
+//    Render's free tier, which block outbound SMTP ports).
+//  - SMTP_HOST set: through SMTP, for example a Gmail account with an app password.
+// When neither is set (local demo, tests) no email is sent: the code is printed
+// in the server console instead.
 const nodemailer = require('nodemailer');
 
 let transporter;
 
-const isConfigured = () => Boolean(process.env.SMTP_HOST);
+const useBrevo = () => Boolean(process.env.BREVO_API_KEY);
+const isConfigured = () => useBrevo() || Boolean(process.env.SMTP_HOST);
+
+// "XU EcoLab <someone@gmail.com>" -> { name: 'XU EcoLab', email: 'someone@gmail.com' }
+function parseAddress(value) {
+  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(value || '');
+  if (m) return { name: m[1].trim() || undefined, email: m[2].trim() };
+  return { email: String(value || '').trim() };
+}
+
+async function sendWithBrevo({ to, subject, text, html }) {
+  const sender = parseAddress(process.env.MAIL_FROM);
+  if (!sender.email) throw new Error('MAIL_FROM must be set to the sender address verified in Brevo.');
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      'api-key': process.env.BREVO_API_KEY,
+      'content-type': 'application/json',
+      accept: 'application/json',
+    },
+    body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text, htmlContent: html }),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`Brevo email API returned ${res.status}: ${body.slice(0, 300)}`);
+  }
+}
 
 function getTransporter() {
   if (!transporter) {
@@ -49,8 +78,13 @@ async function sendLoginCode({ to, name, code, ttlMinutes }) {
     devOutbox.push({ to, code, sentAt: Date.now() });
     if (devOutbox.length > 50) devOutbox.shift();
     if (process.env.NODE_ENV !== 'test') {
-      console.log(`[mail] SMTP is not configured. Sign-in code for ${to}: ${code} (valid ${ttlMinutes} min)`);
+      console.log(`[mail] Email is not configured. Sign-in code for ${to}: ${code} (valid ${ttlMinutes} min)`);
     }
+    return;
+  }
+
+  if (useBrevo()) {
+    await sendWithBrevo({ to, subject, text, html });
     return;
   }
 
@@ -67,4 +101,4 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-module.exports = { sendLoginCode, isConfigured, devOutbox };
+module.exports = { sendLoginCode, isConfigured, devOutbox, parseAddress };

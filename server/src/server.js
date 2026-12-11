@@ -7,6 +7,13 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
 }
 
 const app = require('./app');
+const { bootstrap } = require('./bootstrap');
+const mailer = require('./utils/mailer');
+
+bootstrap();
+if (!mailer.isConfigured()) {
+  console.log('[mail] No BREVO_API_KEY or SMTP_HOST set: sign-in codes will be printed in this console instead of emailed.');
+}
 
 const PORT = process.env.PORT || 5000;
 
