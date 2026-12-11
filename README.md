@@ -83,18 +83,21 @@ Routing uses `HashRouter`, so the frontend deploys to any static host without re
 ## Deploying it publicly (free, on Render)
 `render.yaml` sets up one free Render web service that builds the frontend and
 serves it together with the API from the same URL (so no CORS setup is needed).
-Sign-in codes are emailed through **Brevo's** HTTP email API, because Render's
-free tier blocks outbound SMTP.
+Sign-in codes are emailed through the **EmailJS** REST API, called from the
+server, because Render's free tier blocks outbound SMTP.
 
-1. Create a free Brevo account, verify a sender email under **Senders, domains
-   & dedicated IPs → Senders**, and create an API key under **SMTP & API → API keys**.
+1. Create a free EmailJS account (https://www.emailjs.com). Under **Email Services**
+   add your Gmail account. Under **Email Templates** create a template whose
+   **To Email** is `{{to_email}}` and whose subject and body use `{{code}}`,
+   `{{to_name}}` and `{{ttl_minutes}}`. Under **Account → Security** turn on
+   **Allow EmailJS API for non-browser applications**.
 2. On https://render.com sign in with GitHub, then **New → Blueprint**, pick this
    repository, and fill in `ADMIN_SEED_EMAIL` (an @xu.edu.ph address),
-   `ADMIN_SEED_PASSWORD`, `BREVO_API_KEY`, and `MAIL_FROM`
-   (for example `XU EcoLab <your.sender@gmail.com>`).
+   `ADMIN_SEED_PASSWORD`, `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`,
+   `EMAILJS_PUBLIC_KEY` and `EMAILJS_PRIVATE_KEY` (Account → General).
 3. Open the `https://xu-ecolab-….onrender.com` link when the deploy finishes.
 
-Free tier limits: the service sleeps after 15 minutes without visits (the next
+Free tier limits: EmailJS sends 200 emails a month. The Render service sleeps after 15 minutes without visits (the next
 visit takes about a minute), and it has no persistent disk, so the SQLite
 database starts empty after every restart, sleep or redeploy. The admin account
 and the six demo laboratories are recreated automatically at startup;

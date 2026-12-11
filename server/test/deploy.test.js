@@ -1,5 +1,5 @@
 // Run with: npm test
-// Covers the pieces used by the public (Render) deployment: Brevo email,
+// Covers the pieces used by the public (Render) deployment: EmailJS email,
 // startup seeding, and serving the built frontend from the API server.
 const fs = require('fs');
 const os = require('os');
@@ -9,7 +9,10 @@ process.env.DB_PATH = ':memory:';
 process.env.JWT_SECRET = 'test-secret-that-is-long-enough';
 process.env.NODE_ENV = 'test';
 delete process.env.SMTP_HOST;
-delete process.env.BREVO_API_KEY;
+delete process.env.EMAILJS_SERVICE_ID;
+delete process.env.EMAILJS_TEMPLATE_ID;
+delete process.env.EMAILJS_PUBLIC_KEY;
+delete process.env.EMAILJS_PRIVATE_KEY;
 
 const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecolab-dist-'));
 fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><title>XU EcoLab</title>');
@@ -28,43 +31,52 @@ const laboratoryModel = require('../src/models/laboratoryModel');
 
 after(() => fs.rmSync(distDir, { recursive: true, force: true }));
 
-test('parseAddress reads "Name <email>" and a bare email', () => {
-  assert.deepEqual(mailer.parseAddress('XU EcoLab <eco@gmail.com>'), { name: 'XU EcoLab', email: 'eco@gmail.com' });
-  assert.deepEqual(mailer.parseAddress('"XU EcoLab" <eco@gmail.com>'), { name: 'XU EcoLab', email: 'eco@gmail.com' });
-  assert.deepEqual(mailer.parseAddress('eco@gmail.com'), { email: 'eco@gmail.com' });
-});
-
-test('sign-in code is sent through the Brevo API when BREVO_API_KEY is set', async () => {
+test('sign-in code is sent through the EmailJS API when it is configured', async () => {
   const realFetch = global.fetch;
   const calls = [];
   global.fetch = async (url, opts) => {
     calls.push({ url, opts });
-    return { ok: true, status: 201, text: async () => '{}' };
+    return { ok: true, status: 200, text: async () => 'OK' };
   };
-  process.env.BREVO_API_KEY = 'test-key';
-  process.env.MAIL_FROM = 'XU EcoLab <eco@gmail.com>';
+  process.env.EMAILJS_SERVICE_ID = 'service_test';
+  process.env.EMAILJS_TEMPLATE_ID = 'template_test';
+  process.env.EMAILJS_PUBLIC_KEY = 'public-key';
+  process.env.EMAILJS_PRIVATE_KEY = 'private-key';
   try {
     assert.equal(mailer.isConfigured(), true);
+    assert.equal(mailer.provider(), 'emailjs');
     const before = mailer.devOutbox.length;
-    await mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '123456', ttlMinutes: 10 });
+    await mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '654321', ttlMinutes: 10 });
     assert.equal(mailer.devOutbox.length, before, 'nothing goes to the dev outbox');
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://api.brevo.com/v3/smtp/email');
-    assert.equal(calls[0].opts.headers['api-key'], 'test-key');
+    assert.equal(calls.length, 1, 'only EmailJS is called');
+    assert.equal(calls[0].url, 'https://api.emailjs.com/api/v1.0/email/send');
+    assert.equal(calls[0].opts.method, 'POST');
     const body = JSON.parse(calls[0].opts.body);
-    assert.deepEqual(body.sender, { name: 'XU EcoLab', email: 'eco@gmail.com' });
-    assert.deepEqual(body.to, [{ email: 'juan@my.xu.edu.ph' }]);
-    assert.match(body.subject, /123456/);
+    assert.equal(body.service_id, 'service_test');
+    assert.equal(body.template_id, 'template_test');
+    assert.equal(body.user_id, 'public-key');
+    assert.equal(body.accessToken, 'private-key');
+    assert.equal(body.template_params.to_email, 'juan@my.xu.edu.ph');
+    assert.equal(body.template_params.to_name, 'Juan');
+    assert.equal(body.template_params.code, '654321');
+    assert.equal(body.template_params.ttl_minutes, 10);
+    assert.match(body.template_params.subject, /654321/);
 
-    global.fetch = async () => ({ ok: false, status: 401, text: async () => '{"message":"Key not found"}' });
+    delete process.env.EMAILJS_PRIVATE_KEY;
+    await mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '111111', ttlMinutes: 10 });
+    assert.equal(JSON.parse(calls[1].opts.body).accessToken, undefined, 'private key is optional');
+
+    global.fetch = async () => ({ ok: false, status: 403, text: async () => 'API calls are disabled for non-browser applications' });
     await assert.rejects(
       mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '123456', ttlMinutes: 10 }),
-      /Brevo email API returned 401/,
+      /EmailJS API returned 403: API calls are disabled/,
     );
+
+    delete process.env.EMAILJS_TEMPLATE_ID;
+    assert.equal(mailer.provider(), 'console', 'incomplete EmailJS settings fall back to the console');
   } finally {
     global.fetch = realFetch;
-    delete process.env.BREVO_API_KEY;
-    delete process.env.MAIL_FROM;
+    for (const k of ['EMAILJS_SERVICE_ID', 'EMAILJS_TEMPLATE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY']) delete process.env[k];
   }
 });
 
