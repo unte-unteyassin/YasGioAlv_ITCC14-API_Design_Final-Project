@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./config/env');
 
 // Fail fast: without a secret, every login would crash with a 500.
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {

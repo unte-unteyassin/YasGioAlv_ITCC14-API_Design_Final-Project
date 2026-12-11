@@ -43,10 +43,10 @@ function isValidFloor(value) {
 // photoUrl is optional: undefined/null are allowed, otherwise an absolute http(s) URL.
 function isValidPhotoUrl(value) {
   if (value === undefined || value === null) return true;
-  if (typeof value !== 'string' || value.length > 2048) return false;
+  if (typeof value !== 'string' || value.length > 2048 || !/^https?:\/\//i.test(value) || /\s/.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
   } catch {
     return false;
   }

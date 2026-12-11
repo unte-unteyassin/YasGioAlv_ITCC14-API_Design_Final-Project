@@ -3,7 +3,7 @@
 // this script is how the very first lab-technician/admin account gets made.
 // (The server also does this by itself at startup whenever ADMIN_SEED_EMAIL and
 // ADMIN_SEED_PASSWORD are set, see src/bootstrap.js.)
-require('dotenv').config();
+require('./config/env');
 const { ensureAdmin } = require('./bootstrap');
 
 const result = ensureAdmin();

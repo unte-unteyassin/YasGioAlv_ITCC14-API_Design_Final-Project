@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('./config/env');
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
@@ -18,12 +18,13 @@ const openApiSpec = YAML.parse(fs.readFileSync(SPEC_PATH, 'utf8'));
 
 // Only the listed origins may call the API from a browser. Comma-separate to
 // allow more than one, e.g. CORS_ORIGIN=http://localhost:5173,https://my.site
-const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173')
+const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://127.0.0.1:5173')
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
 
 const app = express();
+app.disable('x-powered-by');
 
 // On a host such as Render the app sits behind a proxy. Trust its
 // X-Forwarded-For header so the login rate limit counts each visitor's real IP

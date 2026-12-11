@@ -1,8 +1,9 @@
-const BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const BASE = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '');
 const CLOUD = import.meta.env.VITE_CLOUDINARY_CLOUD_NAME;
 const PRESET = import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET;
-// Demo mode: used when VITE_API_URL is not set (or VITE_USE_MOCK=true). Data is kept in this browser only.
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true' || !import.meta.env.VITE_API_URL;
+// Demo mode is explicitly enabled; otherwise use the real API.
+export const USE_MOCK = import.meta.env.VITE_USE_MOCK === 'true';
+export const PHOTO_UPLOAD_ENABLED = USE_MOCK || Boolean(CLOUD && PRESET);
 
 export const getToken = () => localStorage.getItem('token');
 export const setToken = (t) => (t ? localStorage.setItem('token', t) : localStorage.removeItem('token'));
@@ -11,7 +12,7 @@ async function request(path, { method = 'GET', body, params } = {}) {
   const qs = params
     ? '?' + new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString()
     : '';
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = body ? { 'Content-Type': 'application/json' } : {};
   if (getToken()) headers.Authorization = `Bearer ${getToken()}`;
   const res = await fetch(BASE + path + qs, { method, headers, body: body ? JSON.stringify(body) : undefined });
   if (res.status === 204) return null;
@@ -56,8 +57,11 @@ export async function uploadPhoto(file) {
   form.append('file', file);
   form.append('upload_preset', PRESET);
   const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD}/image/upload`, { method: 'POST', body: form });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error?.message || 'Photo upload failed.');
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error?.message || 'Photo upload failed.');
+  if (typeof data?.secure_url !== 'string' || !data.secure_url.startsWith('https://')) {
+    throw new Error('Cloudinary did not return a secure photo URL.');
+  }
   return data.secure_url;
 }
 

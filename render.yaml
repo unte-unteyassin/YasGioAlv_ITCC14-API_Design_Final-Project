@@ -45,3 +45,8 @@ services:
         sync: false
       - key: EMAILJS_PRIVATE_KEY
         sync: false
+      # Optional client-side photo uploads; fill in these values before building.
+      - key: VITE_CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: VITE_CLOUDINARY_UPLOAD_PRESET
+        sync: false

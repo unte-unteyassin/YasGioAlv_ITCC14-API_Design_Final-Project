@@ -4,6 +4,9 @@ const { isNonEmptyString, isValidLaboratoryCode, isValidFloor, WASTE_TYPES } = r
 
 function list(req, res) {
   const { building } = req.query;
+  if (building !== undefined && !isNonEmptyString(building, { min: 1, max: 100 })) {
+    return res.status(400).json({ error: 'Validation failed', details: 'building must be a string of 1 to 100 characters.' });
+  }
   const labs = laboratoryModel.list({ building });
   res.status(200).json(labs.map(laboratoryModel.toPublic));
 }

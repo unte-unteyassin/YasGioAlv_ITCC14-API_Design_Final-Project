@@ -306,7 +306,7 @@ test('create report validates input and the laboratory', async () => {
 });
 
 test('photoUrl must be an http(s) URL or null', async () => {
-  for (const photoUrl of ['not a url', 'javascript:alert(1)', 42]) {
+  for (const photoUrl of ['not a url', 'javascript:alert(1)', 'https://user:pass@example.com/image.jpg', 'https://example.com/a b.jpg', 42]) {
     const res = await request(app).post('/api/reports').set(auth(studentToken)).send({ ...REPORT, photoUrl });
     assert.equal(res.status, 400, `photoUrl ${JSON.stringify(photoUrl)} should be rejected`);
   }

@@ -53,6 +53,7 @@ function parseListQuery(query) {
   if (pageNum === null) return { error: 'page must be an integer of at least 1.' };
   const limitNum = limit === undefined ? 20 : parsePositiveInt(limit);
   if (limitNum === null || limitNum > 100) return { error: 'limit must be an integer from 1 to 100.' };
+  if (!Number.isSafeInteger((pageNum - 1) * limitNum)) return { error: 'Pagination offset is too large.' };
 
   return { filters: { status, wasteType, laboratoryCode, mine: mine === 'true', page: pageNum, limit: limitNum } };
 }

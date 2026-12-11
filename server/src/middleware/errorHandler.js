@@ -7,7 +7,8 @@ function notFound(req, res) {
 
 // Any error thrown (or passed to next()) in a route/controller ends up here,
 // so every unexpected failure still comes back as the same JSON error shape.
-function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-vars
+function errorHandler(err, req, res, next) {
+  if (res.headersSent) return next(err);
   // Body that isn't valid JSON (thrown by express.json()).
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'Validation failed', details: 'Request body must be valid JSON.' });

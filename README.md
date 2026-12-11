@@ -73,7 +73,8 @@ cp .env.example .env      # VITE_API_URL=http://localhost:5000/api, plus Cloudin
 npm install
 npm run dev               # http://localhost:5173
 ```
-If `VITE_API_URL` is not set, the frontend runs in a browser-only demo mode
+If `VITE_API_URL` is not set, the frontend uses `/api` (proxied locally to port 5000).
+Set `VITE_USE_MOCK=true` explicitly to use browser-only demo mode
 with sample data and no backend. In demo mode no email is sent: the
 verification code is shown on the sign-in screen. Demo accounts:
 `admin@xu.edu.ph` / `admin12345` and `student@my.xu.edu.ph` / `student12345`.
@@ -95,7 +96,12 @@ server, because Render's free tier blocks outbound SMTP.
    repository, and fill in `ADMIN_SEED_EMAIL` (an @xu.edu.ph address),
    `ADMIN_SEED_PASSWORD`, `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`,
    `EMAILJS_PUBLIC_KEY` and `EMAILJS_PRIVATE_KEY` (Account → General).
-3. Open the `https://xu-ecolab-….onrender.com` link when the deploy finishes.
+3. For optional photo uploads, set `VITE_CLOUDINARY_CLOUD_NAME` and
+   `VITE_CLOUDINARY_UPLOAD_PRESET` (an unsigned image preset) in the Render
+   service's Environment settings before building. Save and rebuild/redeploy;
+   Vite embeds these values at build time. Never use the Cloudinary API secret
+   in frontend variables. Reports can be submitted without photos.
+4. Open the `https://xu-ecolab-….onrender.com` link when the deploy finishes.
 
 Free tier limits: EmailJS sends 200 emails a month. The Render service sleeps after 15 minutes without visits (the next
 visit takes about a minute), and it has no persistent disk, so the SQLite

@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, useCallback, Fragment }
 import { Routes, Route, Navigate, Link, NavLink, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   api, setToken, getToken, uploadPhoto, estimateKwh,
-  WASTE_TYPES, EQUIPMENT_NOUN, STATUSES, STATUS_TEXT, DEFAULT_WATTS, USE_MOCK, isXuEmail, XU_EMAIL_HINT,
+  WASTE_TYPES, EQUIPMENT_NOUN, STATUSES, STATUS_TEXT, DEFAULT_WATTS, USE_MOCK, PHOTO_UPLOAD_ENABLED, isXuEmail, XU_EMAIL_HINT,
 } from './api.js';
 
 const Auth = createContext(null);
@@ -656,7 +656,8 @@ function ReportForm({ edit }) {
           <input type="datetime-local" required max={toLocalInput()} value={f.observedAt} onChange={set('observedAt')} />
         </label>
         <label>Photograph (optional)
-          <input type="file" accept="image/*" onChange={(e) => setFile(e.target.files[0])} />
+          <input type="file" accept="image/*" disabled={!PHOTO_UPLOAD_ENABLED} onChange={(e) => setFile(e.target.files[0])} />
+          {!PHOTO_UPLOAD_ENABLED && <small className="help">Photo upload is not configured. You can still submit a report without a photo.</small>}
           <small className="help">Serves as supporting evidence for the technician only.</small>
         </label>
         <label className="full">Description

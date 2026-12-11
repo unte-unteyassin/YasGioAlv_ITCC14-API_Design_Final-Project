@@ -3,6 +3,7 @@
 // (users, laboratories, reports, status_updates).
 const path = require('path');
 const Database = require('better-sqlite3');
+require('./env');
 
 const dbPath = process.env.DB_PATH || path.join(__dirname, '..', '..', 'database.sqlite');
 
@@ -10,6 +11,7 @@ const db = new Database(dbPath);
 
 // Required for ON DELETE CASCADE / RESTRICT below to actually be enforced.
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -123,5 +125,10 @@ if (!reportColumns.includes('device_count')) {
   })();
   db.pragma('foreign_keys = ON');
 }
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS reports_by_laboratory ON reports(laboratory_code);
+  CREATE INDEX IF NOT EXISTS status_updates_by_report ON status_updates(report_id);
+`);
 
 module.exports = db;
