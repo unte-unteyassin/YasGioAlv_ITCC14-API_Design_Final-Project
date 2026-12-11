@@ -1,15 +1,20 @@
-# XU EcoLab — Backend (Express)
+# XU EcoLab: Backend (Express)
 
-Implements `ITCC14API_YasGioAlv_Final.yaml` exactly: same routes, status codes,
-and field names your React (Vite) frontend already expects via
-`VITE_API_URL=http://localhost:5000/api`.
+Implements `ITCC14API_YasGioAlv_Final.yaml`: the same routes, status codes and
+field names that the React (Vite) frontend uses. In production the same server
+also serves the built frontend, so the live site
+(https://xu-ecolab.onrender.com) and its API (`/api`) share one address.
+
+Requires **Node.js 22**. Newer major versions, such as Node.js 26, are not yet
+supported by `better-sqlite3`.
 
 ## Stack
 - **Express** – routing/middleware
 - **SQLite** (`better-sqlite3`) – single file, zero setup, no DB server to install/host
 - **JWT** (`jsonwebtoken`) + **bcryptjs** – auth and password hashing
 - **express-rate-limit** – limits login, code and resend attempts (429 after too many)
-- **nodemailer** – emails the 6-digit sign-in code over SMTP (e.g. Gmail with an app password)
+- **EmailJS REST API** – emails the 6-digit sign-in code (used on Render, where SMTP is blocked)
+- **nodemailer** – alternative SMTP delivery for local use (e.g. Gmail with an app password)
 - **swagger-ui-express** – interactive docs at `/api/docs`, built from the root OpenAPI YAML
 - **node:test** + **supertest** – automated API tests (`npm test`)
 - **Cloudinary** – used only by the **frontend** for photo upload (unsigned
@@ -20,14 +25,20 @@ and field names your React (Vite) frontend already expects via
 ```bash
 cd server
 npm install
-cp .env.example .env     # fill in JWT_SECRET, admin seed credentials and SMTP_* (optional)
-npm run seed:admin        # creates your one admin/lab-technician account
-npm run dev                # or: npm start
+cp .env.example .env     # fill in JWT_SECRET, the admin seed account, and EMAILJS_* or SMTP_* (optional)
+npm run seed:admin       # creates the administrator (laboratory technician) account
+npm run dev              # or: npm start
 ```
 The API will be at `http://localhost:5000/api`, and the interactive docs at
 `http://localhost:5000/api/docs`. The base URL matches the frontend's
-`VITE_API_URL`. `CORS_ORIGIN` in `.env` should match wherever your
-groupmate's Vite dev server runs (default Vite port is `5173`).
+`VITE_API_URL`. `CORS_ORIGIN` in `.env` must match the address of the Vite
+development server (default port `5173`).
+
+At every start the server also runs `src/bootstrap.js`, which creates the
+administrator from `ADMIN_SEED_EMAIL` / `ADMIN_SEED_PASSWORD` if it does not
+exist and, when `SEED_DEMO_LABS=true`, adds the six demo laboratories (A to F)
+if no laboratory exists yet. This is what restores the starting data on
+Render's free tier, where the database is reset on every restart.
 
 ### Two-step sign-in
 1. `POST /api/auth/login` with email + password. If correct, a 6-digit code is
@@ -40,11 +51,21 @@ Codes last 10 minutes, are stored as an HMAC hash, work once, and lock after
 5 wrong attempts; resend is allowed every 60 s, 3 times per sign-in (all
 configurable in `.env`).
 
-**No SMTP configured?** Leave `SMTP_HOST` empty and the code is printed in the
-server console (`[mail] SMTP is not configured. Sign-in code for ...`). For
-Gmail, set `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER` to the
-Gmail address and `SMTP_PASS` to an App Password
-(https://myaccount.google.com/apppasswords, needs 2-Step Verification).
+**How the code is sent.** The first configured option is used:
+1. **EmailJS** – set `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`,
+   `EMAILJS_PUBLIC_KEY` and `EMAILJS_PRIVATE_KEY`. The template's To Email must
+   be `{{to_email}}`; it can use `{{code}}`, `{{to_name}}` and `{{ttl_minutes}}`.
+   In EmailJS, turn on Account → Security → *Allow EmailJS API for non-browser
+   applications*.
+2. **SMTP** (local use only) – for Gmail, set `SMTP_HOST=smtp.gmail.com`,
+   `SMTP_PORT=465`, `SMTP_USER` to the Gmail address and `SMTP_PASS` to an App
+   Password (https://myaccount.google.com/apppasswords, requires 2-Step
+   Verification).
+3. **Console** – with neither configured, no email is sent and the code is
+   printed in the server console.
+
+If an email service is configured but the email cannot be sent, login returns
+**503** and no code is kept.
 
 Only `@my.xu.edu.ph` and `@xu.edu.ph` addresses can register or sign in, and
 `ADMIN_SEED_EMAIL` must be one of them too. Accounts created earlier with any
@@ -61,11 +82,12 @@ POST /api/laboratories   (as the seeded admin)
 cd server
 npm test
 ```
-Runs every endpoint against an in-memory SQLite database, so your
-`database.sqlite` is never touched. Covers auth, validation (400s), ownership
-(403), conflicts (409), the status workflow, docs, XU-only emails, the
-emailed sign-in code (expiry, single use, lockout, resend), and the login rate
-limit. Tests never send real email.
+Runs 42 tests against an in-memory SQLite database, so `database.sqlite` is
+never touched. They cover authentication, validation (400), ownership (403),
+conflicts (409), the status workflow, the energy estimate and summary, the API
+documentation, XU-only emails, the emailed sign-in code (expiry, single use,
+lockout, resend, EmailJS delivery), the login rate limit, and the deployment
+set-up (start-up data, serving the built frontend). Tests never send real email.
 
 ## Folder structure
 ```
@@ -73,7 +95,10 @@ server/
 ├── src/
 │   ├── server.js            # starts the HTTP server
 │   ├── app.js                # express app: middleware + route mounting
-│   ├── config/db.js          # SQLite connection + table schema
+│   ├── bootstrap.js          # start-up data: admin account + demo laboratories
+│   ├── config/
+│   │   ├── db.js              # SQLite connection + table schema
+│   │   └── env.js             # loads server/.env
 │   ├── middleware/
 │   │   ├── auth.js            # authenticate (JWT) + requireAdmin
 │   │   ├── rateLimit.js       # login and verification-code limiters
@@ -82,7 +107,7 @@ server/
 │   │   ├── jwt.js
 │   │   ├── energy.js          # default watts + estimated kWh formula
 │   │   ├── loginCode.js       # 6-digit code: generate, hash, compare, mask email
-│   │   ├── mailer.js          # sends the code via SMTP (or logs it when SMTP is unset)
+│   │   ├── mailer.js          # sends the code via EmailJS or SMTP (or logs it)
 │   │   └── validators.js
 │   ├── models/                # one file per table, raw SQL only
 │   │   ├── userModel.js
@@ -102,7 +127,9 @@ server/
 │   │   ├── laboratoryRoutes.js
 │   │   └── reportRoutes.js
 │   └── seedAdmin.js              # one-off script to create the first admin
-├── test/api.test.js               # npm test
+├── test/
+│   ├── api.test.js             # API behaviour (npm test)
+│   └── deploy.test.js          # EmailJS, start-up data, serving the frontend
 ├── package.json
 └── .env.example
 ```
@@ -127,7 +154,6 @@ server/
 | POST /PUT /DELETE | /api/laboratories... | admin only | delete blocked (409) while reports reference it |
 | GET | /api/laboratories/:code/wattages | any user | watts per device used for that lab's estimates |
 | PUT | /api/laboratories/:code/wattages | admin only | set nameplate watts, e.g. `{ "air_conditioner": 1950 }`; `null` resets to the default |
-
 | GET | /api/health | public | liveness check |
 | GET | /api/docs | public | Swagger UI |
 | GET | /api/openapi.json | public | raw OpenAPI spec |
