@@ -79,10 +79,8 @@ info:
   contact:
     name: YasGioAlv Group
 servers:
-  - url: http://localhost:5000/api
-    description: Local development server
-  - url: https://xu-ecolab.example.com/api
-    description: Deployment URL placeholder; replace before deployment
+  - url: /api
+    description: XU EcoLab API (same host as the documentation)
 
 tags:
   - name: Auth
