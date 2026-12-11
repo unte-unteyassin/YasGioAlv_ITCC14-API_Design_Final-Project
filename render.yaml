@@ -1,0 +1,52 @@
+# Render Blueprint: one free web service that builds the React frontend and
+# serves it together with the Express API from the same URL.
+# On Render: New > Blueprint > pick this repository. Render asks for the values
+# marked "sync: false" when you create it.
+#
+# Free tier notes:
+#  - The service sleeps after 15 minutes without visits; the next visit takes
+#    about a minute to wake it up.
+#  - The free tier has no persistent disk, so the SQLite database starts empty
+#    each time the service restarts, sleeps or redeploys. The admin account and
+#    the demo laboratories are recreated automatically (server/src/bootstrap.js);
+#    registered users and reports are not.
+#  - Outbound SMTP is blocked, so sign-in codes are sent with the EmailJS REST API.
+services:
+  - type: web
+    name: xu-ecolab
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build && npm ci --prefix server --omit=dev
+    startCommand: npm start --prefix server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # Built into the frontend: the API lives on the same site.
+      - key: VITE_API_URL
+        value: /api
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_PATH
+        value: /tmp/database.sqlite
+      - key: SEED_DEMO_LABS
+        value: "true"
+      - key: ADMIN_SEED_NAME
+        value: Lab Technician Admin
+      - key: ADMIN_SEED_EMAIL
+        sync: false
+      - key: ADMIN_SEED_PASSWORD
+        sync: false
+      - key: EMAILJS_SERVICE_ID
+        sync: false
+      - key: EMAILJS_TEMPLATE_ID
+        sync: false
+      - key: EMAILJS_PUBLIC_KEY
+        sync: false
+      - key: EMAILJS_PRIVATE_KEY
+        sync: false
+      # Optional client-side photo uploads; fill in these values before building.
+      - key: VITE_CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: VITE_CLOUDINARY_UPLOAD_PRESET
+        sync: false

@@ -8,10 +8,7 @@ function create({ name, email, passwordHash, role = 'user' }) {
 }
 
 function findByEmail(email) {
-  return db.prepare(`
-    SELECT * FROM users WHERE email = ? COLLATE NOCASE
-    ORDER BY (email = ?) DESC, id LIMIT 1
-  `).get(email, email);
+  return db.prepare(`SELECT * FROM users WHERE lower(email) = lower(?)`).get(email);
 }
 
 function findById(id) {

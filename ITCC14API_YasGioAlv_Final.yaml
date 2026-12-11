@@ -19,19 +19,63 @@
 # 7. made the reusable conflict response generic and removed an unsupported
 #    conflict response from report deletion.
 
+# Revision 1.2.0 (matches the Express backend in server/)
+# 1. added 429 Too Many Requests to POST /auth/login (login is rate limited).
+# 2. added 400 to GET/DELETE /reports/{reportId} and GET .../status-updates for
+#    a reportId that is not a positive integer; unknown ids are still 404.
+# 3. clarified that PATCH /reports/{reportId}/status returns 400 for a status
+#    value outside StatusTransitionTarget and 409 only for a valid value that
+#    the current status does not allow.
+# 4. documented that interactive docs are served at /api/docs.
+
+# Revision 1.3.0 (energy estimate)
+# 1. reports now record what was seen: deviceCount, hoursLeftOn and observedAt
+#    (all required in ReportInput). Every report returns an energyEstimate:
+#    estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000.
+#    It is an estimate, not a meter reading, and is never derived from the photo;
+#    the photo is evidence only.
+# 2. added GET/PUT /laboratories/{laboratoryCode}/wattages so an admin can set
+#    each lab's real watts per device type (from the nameplate). Unset types use
+#    typical defaults.
+# 3. added GET /reports/summary: report counts and estimated kWh per laboratory
+#    and per waste type (verified and resolved reports only; rejected excluded).
+# 4. added the rejected status: pending -> rejected (note required) for false or
+#    duplicate reports. Rejected is final, like resolved.
+
+# Revision 1.4.0 (two-step sign-in, XU accounts only)
+# 1. POST /auth/login no longer returns a token. After a correct password it
+#    emails a 6-digit one-time code and returns a LoginChallenge.
+# 2. added POST /auth/verify-code (challengeId + code -> AuthResponse with the
+#    JWT) and POST /auth/resend-code. Codes expire after 10 minutes, are stored
+#    hashed, work once, and lock after 5 wrong attempts; a new code can be
+#    requested every 60 seconds, at most 3 times per sign-in.
+# 3. register and login accept only @my.xu.edu.ph (students) and @xu.edu.ph
+#    (faculty, staff, laboratory technicians) email addresses (400 otherwise).
+#    Emails are case-insensitive and stored in lower case.
 openapi: 3.0.3
 info:
   title: XU EcoLab API
-  version: 1.1.1
+  version: 1.4.0
   description: >-
     REST API for XU EcoLab (LabWatch XU). XU COMPSTUD students, instructors,
     and staff submit energy-waste reports for computer laboratories. Lab
     technicians use admin accounts to manage laboratories and move reports
-    through verification and resolution. Responses with bodies are JSON.
-    JSON request bodies are limited to 32 KB. Report photos are uploaded to
-    Cloudinary by the client, and this API stores the resulting photo URL.
-    Email notifications and analytics dashboards are outside the required
-    core scope.
+    through verification and resolution. All API responses are JSON. Report
+    photos are uploaded to Cloudinary by the client; this API stores only the
+    resulting photo URL. The photo is evidence only: the API never reads
+    energy use from it. Each report also records how many devices were left
+    on and for about how many hours, and the API returns an ESTIMATED energy
+    waste in kWh = watts per device x deviceCount x hoursLeftOn / 1000, where
+    watts per device is the laboratory's nameplate value set by an admin or a
+    typical default. GET /reports/summary totals these estimates per
+    laboratory and waste type. Only Xavier University accounts may register
+    or sign in: @my.xu.edu.ph for students and @xu.edu.ph for faculty, staff
+    and laboratory technicians. Signing in takes two steps: POST /auth/login
+    checks the password and emails a 6-digit one-time code, then
+    POST /auth/verify-code exchanges that code for the JWT. Report status
+    notifications by email are outside the required core scope. Interactive documentation (Swagger UI)
+    is served by the running API at /api/docs, and the raw spec at
+    /api/openapi.json.
   contact:
     name: YasGioAlv Group
 servers:
@@ -42,7 +86,7 @@ servers:
 
 tags:
   - name: Auth
-    description: User registration and login
+    description: User registration and two-step sign-in (password, then emailed code)
   - name: Users
     description: Authenticated account information
   - name: Reports
@@ -64,7 +108,10 @@ paths:
         Creates a regular user account. The client cannot choose a role.
         New registrations always receive role user. Admin accounts must be
         provisioned by the system/database or an authorized administrator;
-        public registration cannot create an admin account.
+        public registration cannot create an admin account. Only Xavier
+        University email addresses are accepted: @my.xu.edu.ph (students) or
+        @xu.edu.ph (faculty, staff and laboratory technicians). Any other
+        domain returns 400. Emails are case-insensitive and stored in lower case.
       operationId: registerUser
       security: []
       requestBody:
@@ -75,7 +122,7 @@ paths:
               $ref: '#/components/schemas/RegisterRequest'
             example:
               name: Juan Dela Cruz
-              email: juan@xu.edu.ph
+              email: juan.delacruz@my.xu.edu.ph
               password: <PLACEHOLDER_PASSWORD>
       responses:
         '201':
@@ -87,18 +134,32 @@ paths:
               example:
                 id: 1
                 name: Juan Dela Cruz
-                email: juan@xu.edu.ph
+                email: juan.delacruz@my.xu.edu.ph
                 role: user
                 createdAt: '2026-11-14T08:30:00Z'
         '400':
-          $ref: '#/components/responses/BadRequest'
+          description: Missing or invalid fields, or an email address outside the XU domains
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Validation failed
+                details: Only Xavier University email addresses ending in @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff and laboratory technicians) may be used.
         '409':
           $ref: '#/components/responses/Conflict'
 
   /auth/login:
     post:
       tags: [Auth]
-      summary: Log in and receive an access token
+      summary: Step 1 of sign-in - check the password and email a one-time code
+      description: >-
+        Checks the email and password. When they are correct the server emails
+        a 6-digit one-time code to the account's address and returns a
+        LoginChallenge. No token is issued yet: send the code to
+        POST /auth/verify-code to receive the JWT. Signing in again cancels any
+        earlier code for the same account. Only @my.xu.edu.ph and @xu.edu.ph
+        addresses are accepted. Rate limited per client.
       operationId: loginUser
       security: []
       requestBody:
@@ -108,11 +169,47 @@ paths:
             schema:
               $ref: '#/components/schemas/LoginRequest'
             example:
-              email: juan@xu.edu.ph
+              email: juan.delacruz@my.xu.edu.ph
               password: <PLACEHOLDER_PASSWORD>
       responses:
         '200':
-          description: Login successful
+          description: Password accepted; a verification code was emailed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailUnavailable'
+
+  /auth/verify-code:
+    post:
+      tags: [Auth]
+      summary: Step 2 of sign-in - exchange the emailed code for an access token
+      description: >-
+        Returns the JWT when the code matches the challenge. A code expires
+        10 minutes after it is sent and works only once. After 5 wrong codes
+        the challenge is cancelled and the user must sign in again. An unknown,
+        used, expired or cancelled challenge returns 401.
+      operationId: verifyLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyCodeRequest'
+            example:
+              challengeId: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+              code: '482913'
+      responses:
+        '200':
+          description: Code accepted; sign-in complete
           content:
             application/json:
               schema:
@@ -122,13 +219,57 @@ paths:
                 user:
                   id: 1
                   name: Juan Dela Cruz
-                  email: juan@xu.edu.ph
+                  email: juan.delacruz@my.xu.edu.ph
                   role: user
                   createdAt: '2026-11-14T08:30:00Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
+          description: Wrong, expired or already used code, or an unknown challenge
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: Authentication required
+                details: The verification code is incorrect. 4 attempts remaining.
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /auth/resend-code:
+    post:
+      tags: [Auth]
+      summary: Email a new code for the same sign-in
+      description: >-
+        Sends a new 6-digit code for an existing challenge. The previous code
+        stops working, the 10-minute expiry and the attempt count restart.
+        Allowed once every 60 seconds (429 with a Retry-After header before
+        that) and at most 3 times per sign-in.
+      operationId: resendLoginCode
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResendCodeRequest'
+            example:
+              challengeId: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+      responses:
+        '200':
+          description: A new code was emailed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginChallenge'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '503':
+          $ref: '#/components/responses/EmailUnavailable'
 
   /users/me:
     get:
@@ -145,7 +286,7 @@ paths:
               example:
                 id: 1
                 name: Juan Dela Cruz
-                email: juan@xu.edu.ph
+                email: juan.delacruz@my.xu.edu.ph
                 role: user
                 createdAt: '2026-11-14T08:30:00Z'
         '401':
@@ -222,6 +363,13 @@ paths:
                     wasteType: air_conditioner
                     description: Air conditioner left running in an empty room.
                     photoUrl: null
+                    deviceCount: 2
+                    hoursLeftOn: 3
+                    observedAt: '2026-11-14T07:45:00Z'
+                    energyEstimate:
+                      wattsPerDevice: 900
+                      wattsSource: default
+                      estimatedKwh: 5.4
                     status: pending
                     createdAt: '2026-11-14T08:30:00Z'
                     updatedAt: '2026-11-14T08:30:00Z'
@@ -239,7 +387,10 @@ paths:
         Creates a report owned by the authenticated user. The server assigns
         the userId, pending status, and timestamps; clients cannot set these
         fields. laboratoryCode must identify an existing laboratory. wasteType
-        is exactly one allowed enum value. photoUrl is optional and may be null.
+        is exactly one allowed enum value. photoUrl is optional and may be null;
+        the photo is evidence only. deviceCount, hoursLeftOn and observedAt
+        describe what the reporter saw and are used for the energyEstimate in
+        the response (an estimate, not a measurement).
       operationId: createReport
       requestBody:
         required: true
@@ -252,6 +403,9 @@ paths:
               wasteType: air_conditioner
               description: AC still running although the room is empty.
               photoUrl: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+              deviceCount: 2
+              hoursLeftOn: 3
+              observedAt: '2026-11-14T15:45:00+08:00'
       responses:
         '201':
           description: Report created with pending status
@@ -266,6 +420,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T08:30:00Z'
@@ -275,6 +436,45 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /reports/summary:
+    get:
+      tags: [Reports]
+      summary: Estimated energy waste per laboratory and waste type
+      description: >-
+        Dashboard totals for any authenticated user. Rejected reports are
+        excluded. estimatedKwh only counts reports a technician has confirmed
+        (verified or resolved); pending reports are counted separately and add
+        no kWh until verified. All kWh values are estimates (watts per device x
+        deviceCount x hoursLeftOn / 1000), not meter readings, and photos are
+        not used in the calculation.
+      operationId: getReportSummary
+      responses:
+        '200':
+          description: Estimated energy waste totals
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnergySummary'
+              example:
+                basis: Estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000. ...
+                defaultWattsPerDevice:
+                  pc_monitor: 150
+                  air_conditioner: 900
+                  lights_fans: 40
+                  other_electronics: 100
+                  other: 100
+                totals: { reports: 3, confirmedReports: 2, pendingReports: 1, estimatedKwh: 9.9 }
+                byLaboratory:
+                  - { laboratoryCode: ICT-LAB-03, name: Computer Lab 3, reports: 3, confirmedReports: 2, pendingReports: 1, estimatedKwh: 9.9 }
+                byWasteType:
+                  - { wasteType: air_conditioner, reports: 1, confirmedReports: 1, pendingReports: 0, estimatedKwh: 5.4 }
+                  - { wasteType: pc_monitor, reports: 2, confirmedReports: 1, pendingReports: 1, estimatedKwh: 4.5 }
+                  - { wasteType: lights_fans, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+                  - { wasteType: other_electronics, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+                  - { wasteType: other, reports: 0, confirmedReports: 0, pendingReports: 0, estimatedKwh: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /reports/{reportId}:
     parameters:
@@ -297,6 +497,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: null
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T08:30:00Z'
@@ -311,8 +518,7 @@ paths:
         Replaces the editable report fields. A regular user may update only
         their own report and only while its status is pending. Admins may
         moderate and delete any report but do not use this operation to bypass
-        the status workflow. The request must contain all required ReportInput
-        fields. Omitting photoUrl or setting it to null clears the photo.
+        the status workflow. The request must contain all ReportInput fields.
         Editing a report does not create, modify, or erase status-update
         history; it only updates the report's updatedAt timestamp. The report
         status and owner cannot be changed through this operation.
@@ -326,8 +532,11 @@ paths:
             example:
               laboratoryCode: ICT-LAB-03
               wasteType: pc_monitor
-              description: Several computer monitors were left on after class.
+              description: Ten computer monitors were left on after class.
               photoUrl: null
+              deviceCount: 10
+              hoursLeftOn: 3
+              observedAt: '2026-11-14T15:45:00+08:00'
       responses:
         '200':
           description: Report replaced; status and status history remain unchanged
@@ -340,8 +549,15 @@ paths:
                 userId: 1
                 laboratoryCode: ICT-LAB-03
                 wasteType: pc_monitor
-                description: Several computer monitors were left on after class.
+                description: Ten computer monitors were left on after class.
                 photoUrl: null
+                deviceCount: 10
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 150
+                  wattsSource: default
+                  estimatedKwh: 4.5
                 status: pending
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T09:00:00Z'
@@ -380,15 +596,13 @@ paths:
       - $ref: '#/components/parameters/ReportId'
     patch:
       tags: [Status Updates]
-      summary: Verify or resolve a report (admin only)
+      summary: Verify, reject or resolve a report (admin only)
       description: >-
         Only an authenticated admin/lab technician may change report status.
-        The only permitted transitions are pending -> verified and verified
-        -> resolved, in that order. The target must be verified or resolved.
-        Other targets, including pending, return 400 Bad Request. A valid
-        target that cannot be reached from the current status (for example,
-        pending -> resolved or resolved -> verified) returns 409 Conflict.
-        A note is required for every transition.
+        The only permitted transitions are pending -> verified, pending ->
+        rejected (for a false or duplicate report) and verified -> resolved.
+        Direct pending -> resolved transitions, reverse transitions, and any
+        transition from resolved or rejected are rejected with 409 Conflict. A non-empty note is required for every transition.
         Each successful transition updates the report status and updatedAt,
         then appends one immutable StatusUpdate containing the admin, old and
         new statuses, note, and timestamp. Failed transitions create no history.
@@ -405,6 +619,11 @@ paths:
                 value:
                   status: verified
                   note: Inspected the laboratory and confirmed the AC was left running.
+              reject:
+                summary: Reject a false or duplicate pending report
+                value:
+                  status: rejected
+                  note: Checked the lab; a class was still using it, so this was not waste.
               resolve:
                 summary: Resolve a verified report
                 value:
@@ -424,6 +643,13 @@ paths:
                 wasteType: air_conditioner
                 description: AC still running although the room is empty.
                 photoUrl: null
+                deviceCount: 2
+                hoursLeftOn: 3
+                observedAt: '2026-11-14T07:45:00Z'
+                energyEstimate:
+                  wattsPerDevice: 900
+                  wattsSource: default
+                  estimatedKwh: 5.4
                 status: verified
                 createdAt: '2026-11-14T08:30:00Z'
                 updatedAt: '2026-11-14T09:00:00Z'
@@ -477,7 +703,7 @@ paths:
       tags: [Laboratories]
       summary: List laboratories
       description: >-
-        Returns all registered computer laboratories. Any authenticated user may
+        Returns all active computer laboratories. Any authenticated user may
         view this list to select a laboratory when submitting a report.
       operationId: listLaboratories
       parameters:
@@ -504,8 +730,6 @@ paths:
                   name: Computer Lab 3
                   building: ICT Building
                   floor: 2
-        '400':
-          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
     post:
@@ -615,7 +839,8 @@ paths:
         laboratory and all reports unchanged. An admin must first ensure that
         no reports reference the laboratory; report deletion follows the
         separately documented report deletion rules. No cascading deletion of
-        reports is performed when deleting a laboratory.
+        reports is performed when deleting a laboratory. The laboratory's
+        wattage settings are deleted with it.
       operationId: deleteLaboratory
       responses:
         '204':
@@ -629,6 +854,69 @@ paths:
         '409':
           $ref: '#/components/responses/Conflict'
 
+  /laboratories/{laboratoryCode}/wattages:
+    parameters:
+      - $ref: '#/components/parameters/LaboratoryCode'
+    get:
+      tags: [Laboratories]
+      summary: Get watts per device used for this laboratory's estimates
+      description: >-
+        Any authenticated user may read the values used for the energy
+        estimate. source is laboratory when an admin entered the nameplate
+        value, or default when the typical value is used.
+      operationId: getLaboratoryWattages
+      responses:
+        '200':
+          description: Watts per device for every waste type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LaboratoryWattages'
+              example:
+                laboratoryCode: ICT-LAB-03
+                wattsPerDevice:
+                  - { wasteType: pc_monitor, watts: 150, source: default }
+                  - { wasteType: air_conditioner, watts: 1950, source: laboratory }
+                  - { wasteType: lights_fans, watts: 40, source: default }
+                  - { wasteType: other_electronics, watts: 100, source: default }
+                  - { wasteType: other, watts: 100, source: default }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Laboratories]
+      summary: Set nameplate watts per device for a laboratory (admin only)
+      description: >-
+        The admin copies the rated watts from the device's nameplate or manual.
+        Only the waste types sent are changed; null resets one to the typical
+        default. New values apply to every estimate for this laboratory,
+        including existing reports. These values are deleted with the laboratory.
+      operationId: setLaboratoryWattages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WattageUpdate'
+            example:
+              air_conditioner: 1950
+      responses:
+        '200':
+          description: Updated watts per device for every waste type
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LaboratoryWattages'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -636,7 +924,8 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: >-
-        JWT access token returned by POST /auth/login. Send it in the
+        JWT access token returned by POST /auth/verify-code (the second
+        sign-in step, after POST /auth/login). Send it in the
         Authorization header as Bearer <token>. Admin-only operations require
         the authenticated token to have role admin.
 
@@ -709,6 +998,26 @@ components:
             error: Conflict
             details: The supplied identifier may already be in use, or the requested operation conflicts with existing data.
 
+    EmailUnavailable:
+      description: The verification email could not be sent (SMTP error); try again later
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Service unavailable
+            details: The verification email could not be sent. Please try again in a few minutes.
+
+    TooManyRequests:
+      description: Too many sign-in, code or resend attempts from this client; try again later
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Too many requests
+            details: Too many login attempts. Please wait a few minutes and try again.
+
   schemas:
     Error:
       type: object
@@ -739,7 +1048,7 @@ components:
     ReportStatus:
       type: string
       description: Current lifecycle state of a report.
-      enum: [pending, verified, resolved]
+      enum: [pending, verified, resolved, rejected]
       example: pending
 
     StatusTransitionTarget:
@@ -747,8 +1056,8 @@ components:
       description: >-
         Allowed target statuses for PATCH /reports/{reportId}/status.
         The server additionally checks the current status: pending may become
-        verified, and verified may become resolved.
-      enum: [verified, resolved]
+        verified or rejected, and verified may become resolved.
+      enum: [verified, resolved, rejected]
       example: verified
 
     RegisterRequest:
@@ -765,7 +1074,9 @@ components:
           type: string
           format: email
           maxLength: 254
-          example: juan@xu.edu.ph
+          pattern: '^[^\s@]+@(my\.)?xu\.edu\.ph$'
+          description: Xavier University address only - @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff, laboratory technicians). Case-insensitive.
+          example: juan.delacruz@my.xu.edu.ph
         password:
           type: string
           format: password
@@ -782,13 +1093,76 @@ components:
           type: string
           format: email
           maxLength: 254
-          example: juan@xu.edu.ph
+          pattern: '^[^\s@]+@(my\.)?xu\.edu\.ph$'
+          description: Xavier University address only - @my.xu.edu.ph (students) or @xu.edu.ph (faculty, staff, laboratory technicians). Case-insensitive.
+          example: juan.delacruz@my.xu.edu.ph
         password:
           type: string
           format: password
           minLength: 1
           maxLength: 128
           example: <PLACEHOLDER_PASSWORD>
+
+    LoginChallenge:
+      type: object
+      required: [verificationRequired, challengeId, email, expiresAt, expiresInSeconds, resendAvailableInSeconds, resendsRemaining, message]
+      properties:
+        verificationRequired:
+          type: boolean
+          description: Always true; the client must now ask for the emailed code
+          example: true
+        challengeId:
+          type: string
+          description: Identifies this sign-in attempt; send it with the code
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+        email:
+          type: string
+          description: Masked address the code was sent to
+          example: ju***@my.xu.edu.ph
+        expiresAt:
+          type: string
+          format: date-time
+          example: '2026-12-11T08:10:00.000Z'
+        expiresInSeconds:
+          type: integer
+          example: 600
+        resendAvailableInSeconds:
+          type: integer
+          description: Seconds until POST /auth/resend-code is allowed
+          example: 60
+        resendsRemaining:
+          type: integer
+          example: 3
+        message:
+          type: string
+          example: A 6-digit verification code has been sent to ju***@my.xu.edu.ph.
+
+    VerifyCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [challengeId, code]
+      properties:
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+          description: The 6-digit code from the email (a string, so leading zeros are kept)
+          example: '482913'
+
+    ResendCodeRequest:
+      type: object
+      additionalProperties: false
+      required: [challengeId]
+      properties:
+        challengeId:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: 3f0c2a8e-5b8d-4a35-9a8e-1f2b7f6f2c11
 
     AuthResponse:
       type: object
@@ -815,7 +1189,7 @@ components:
         email:
           type: string
           format: email
-          example: juan@xu.edu.ph
+          example: juan.delacruz@my.xu.edu.ph
         role:
           $ref: '#/components/schemas/UserRole'
         createdAt:
@@ -906,7 +1280,7 @@ components:
     ReportInput:
       type: object
       additionalProperties: false
-      required: [laboratoryCode, wasteType, description]
+      required: [laboratoryCode, wasteType, description, deviceCount, hoursLeftOn, observedAt]
       properties:
         laboratoryCode:
           type: string
@@ -926,14 +1300,31 @@ components:
           type: string
           format: uri
           nullable: true
-          pattern: '^[Hh][Tt][Tt][Pp][Ss]?://'
-          description: Optional HTTP or HTTPS photo URL without embedded credentials. Use null or omit it for no photo.
+          description: Optional Cloudinary URL of a photo used as evidence only; null or omitted when no photo is attached
           example: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+        deviceCount:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: How many devices of this waste type were left on
+          example: 2
+        hoursLeftOn:
+          type: number
+          minimum: 0.25
+          maximum: 72
+          multipleOf: 0.25
+          description: Reporter's estimate of how many hours the devices were left on unused
+          example: 3
+        observedAt:
+          type: string
+          format: date-time
+          description: When the reporter saw the waste (ISO 8601 with timezone; not in the future)
+          example: '2026-11-14T15:45:00+08:00'
 
     Report:
       type: object
       additionalProperties: false
-      required: [id, userId, laboratoryCode, wasteType, description, status, createdAt, updatedAt]
+      required: [id, userId, laboratoryCode, wasteType, description, deviceCount, hoursLeftOn, observedAt, energyEstimate, status, createdAt, updatedAt]
       properties:
         id:
           type: integer
@@ -962,8 +1353,28 @@ components:
           type: string
           format: uri
           nullable: true
-          description: Optional Cloudinary URL; null or omitted when no photo is attached
+          description: Optional Cloudinary URL of a photo used as evidence only; null when no photo is attached
           example: https://res.cloudinary.com/demo/image/upload/lab3-ac.jpg
+        deviceCount:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: How many devices of this waste type were left on
+          example: 2
+        hoursLeftOn:
+          type: number
+          minimum: 0.25
+          maximum: 72
+          multipleOf: 0.25
+          description: Reporter's estimate of how many hours the devices were left on unused
+          example: 3
+        observedAt:
+          type: string
+          format: date-time
+          description: When the reporter saw the waste (ISO 8601 with timezone; not in the future)
+          example: '2026-11-14T07:45:00Z'
+        energyEstimate:
+          $ref: '#/components/schemas/EnergyEstimate'
         status:
           $ref: '#/components/schemas/ReportStatus'
         createdAt:
@@ -1009,7 +1420,7 @@ components:
           type: string
           minLength: 3
           maxLength: 300
-          description: Required explanation entered by the admin for every verification or resolution
+          description: Required explanation entered by the admin for every verification, rejection or resolution
           example: Inspected the laboratory and confirmed the AC was left running.
 
     StatusUpdate:
@@ -1042,3 +1453,137 @@ components:
           type: string
           format: date-time
           example: '2026-11-14T09:00:00Z'
+
+    EnergyEstimate:
+      type: object
+      additionalProperties: false
+      required: [wattsPerDevice, wattsSource, estimatedKwh]
+      description: >-
+        ESTIMATED energy wasted, not a meter reading and never read from the
+        photo. estimatedKwh = wattsPerDevice x deviceCount x hoursLeftOn / 1000.
+      properties:
+        wattsPerDevice:
+          type: integer
+          minimum: 1
+          description: Watts for one device of this type in this laboratory
+          example: 900
+        wattsSource:
+          type: string
+          enum: [laboratory, default]
+          description: laboratory = nameplate value set by an admin; default = typical value
+          example: default
+        estimatedKwh:
+          type: number
+          minimum: 0
+          description: Estimated kWh, rounded to 2 decimals
+          example: 5.4
+
+    WattageUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      description: >-
+        Nameplate watts per device for some waste types. Send null to go back
+        to the typical default. Types not sent are unchanged.
+      properties:
+        pc_monitor: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 150 }
+        air_conditioner: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 1950 }
+        lights_fans: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 40 }
+        other_electronics: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 100 }
+        other: { type: integer, minimum: 1, maximum: 10000, nullable: true, example: 100 }
+
+    LaboratoryWattages:
+      type: object
+      required: [laboratoryCode, wattsPerDevice]
+      properties:
+        laboratoryCode:
+          type: string
+          example: ICT-LAB-03
+        wattsPerDevice:
+          type: array
+          items:
+            type: object
+            required: [wasteType, watts, source]
+            properties:
+              wasteType:
+                $ref: '#/components/schemas/WasteType'
+              watts:
+                type: integer
+                minimum: 1
+                example: 1950
+              source:
+                type: string
+                enum: [laboratory, default]
+                example: laboratory
+
+    EnergyBucket:
+      type: object
+      required: [reports, confirmedReports, pendingReports, estimatedKwh]
+      properties:
+        reports:
+          type: integer
+          minimum: 0
+          description: Reports that are not rejected
+          example: 3
+        confirmedReports:
+          type: integer
+          minimum: 0
+          description: Verified or resolved reports
+          example: 2
+        pendingReports:
+          type: integer
+          minimum: 0
+          example: 1
+        estimatedKwh:
+          type: number
+          minimum: 0
+          description: Estimated kWh of confirmed reports only
+          example: 9.9
+
+    EnergySummary:
+      type: object
+      required: [basis, defaultWattsPerDevice, totals, byLaboratory, byWasteType]
+      properties:
+        basis:
+          type: string
+          description: Plain-language explanation of how the estimate is calculated
+          example: Estimated kWh = watts per device x deviceCount x hoursLeftOn / 1000. ...
+        defaultWattsPerDevice:
+          type: object
+          description: Typical watts used when a laboratory has no nameplate value
+          additionalProperties:
+            type: integer
+          example:
+            pc_monitor: 150
+            air_conditioner: 900
+            lights_fans: 40
+            other_electronics: 100
+            other: 100
+        totals:
+          $ref: '#/components/schemas/EnergyBucket'
+        byLaboratory:
+          type: array
+          description: Sorted by estimatedKwh, highest first
+          items:
+            allOf:
+              - $ref: '#/components/schemas/EnergyBucket'
+              - type: object
+                required: [laboratoryCode, name]
+                properties:
+                  laboratoryCode:
+                    type: string
+                    example: ICT-LAB-03
+                  name:
+                    type: string
+                    example: Computer Lab 3
+        byWasteType:
+          type: array
+          description: One entry per waste type, sorted by estimatedKwh, highest first
+          items:
+            allOf:
+              - $ref: '#/components/schemas/EnergyBucket'
+              - type: object
+                required: [wasteType]
+                properties:
+                  wasteType:
+                    $ref: '#/components/schemas/WasteType'
