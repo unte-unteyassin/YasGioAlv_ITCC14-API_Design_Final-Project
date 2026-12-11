@@ -6,7 +6,6 @@ process.env.NODE_ENV = 'test';
 process.env.LOGIN_RATE_LIMIT_MAX = '30';
 process.env.CODE_RATE_LIMIT_MAX = '200';
 delete process.env.SMTP_HOST;
-delete process.env.BREVO_API_KEY;
 delete process.env.EMAILJS_SERVICE_ID;
 delete process.env.EMAILJS_TEMPLATE_ID;
 delete process.env.EMAILJS_PUBLIC_KEY;

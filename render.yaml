@@ -10,8 +10,7 @@
 #    each time the service restarts, sleeps or redeploys. The admin account and
 #    the demo laboratories are recreated automatically (server/src/bootstrap.js);
 #    registered users and reports are not.
-#  - Outbound SMTP is blocked, so sign-in codes are sent with the EmailJS REST API
-#    (or Brevo's HTTP email API if the EmailJS settings are left empty).
+#  - Outbound SMTP is blocked, so sign-in codes are sent with the EmailJS REST API.
 services:
   - type: web
     name: xu-ecolab
@@ -45,8 +44,4 @@ services:
       - key: EMAILJS_PUBLIC_KEY
         sync: false
       - key: EMAILJS_PRIVATE_KEY
-        sync: false
-      - key: BREVO_API_KEY
-        sync: false
-      - key: MAIL_FROM
         sync: false

@@ -84,8 +84,7 @@ Routing uses `HashRouter`, so the frontend deploys to any static host without re
 `render.yaml` sets up one free Render web service that builds the frontend and
 serves it together with the API from the same URL (so no CORS setup is needed).
 Sign-in codes are emailed through the **EmailJS** REST API, called from the
-server, because Render's free tier blocks outbound SMTP. (Brevo's HTTP API also
-works: it is used when the EmailJS settings are empty and `BREVO_API_KEY` is set.)
+server, because Render's free tier blocks outbound SMTP.
 
 1. Create a free EmailJS account (https://www.emailjs.com). Under **Email Services**
    add your Gmail account. Under **Email Templates** create a template whose
@@ -96,7 +95,6 @@ works: it is used when the EmailJS settings are empty and `BREVO_API_KEY` is set
    repository, and fill in `ADMIN_SEED_EMAIL` (an @xu.edu.ph address),
    `ADMIN_SEED_PASSWORD`, `EMAILJS_SERVICE_ID`, `EMAILJS_TEMPLATE_ID`,
    `EMAILJS_PUBLIC_KEY` and `EMAILJS_PRIVATE_KEY` (Account → General).
-   Leave `BREVO_API_KEY` and `MAIL_FROM` empty.
 3. Open the `https://xu-ecolab-….onrender.com` link when the deploy finishes.
 
 Free tier limits: EmailJS sends 200 emails a month. The Render service sleeps after 15 minutes without visits (the next

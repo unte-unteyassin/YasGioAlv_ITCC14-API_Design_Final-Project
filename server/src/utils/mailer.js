@@ -1,9 +1,8 @@
 // Sends the one-time sign-in code by email, in the first way that is configured:
 //  - EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID and EMAILJS_PUBLIC_KEY set: through
 //    the EmailJS REST API, called from this server (works on Render's free tier).
-//  - BREVO_API_KEY set: through Brevo's HTTP email API (works on hosts such as
-//    Render's free tier, which block outbound SMTP ports).
-//  - SMTP_HOST set: through SMTP, for example a Gmail account with an app password.
+//  - SMTP_HOST set: through SMTP, for example a Gmail account with an app password
+//    (local use only: Render's free tier blocks outbound SMTP).
 // When neither is set (local demo, tests) no email is sent: the code is printed
 // in the server console instead.
 const nodemailer = require('nodemailer');
@@ -12,9 +11,8 @@ let transporter;
 
 const useEmailJs = () =>
   Boolean(process.env.EMAILJS_SERVICE_ID && process.env.EMAILJS_TEMPLATE_ID && process.env.EMAILJS_PUBLIC_KEY);
-const useBrevo = () => Boolean(process.env.BREVO_API_KEY);
-const isConfigured = () => useEmailJs() || useBrevo() || Boolean(process.env.SMTP_HOST);
-const provider = () => (useEmailJs() ? 'emailjs' : useBrevo() ? 'brevo' : process.env.SMTP_HOST ? 'smtp' : 'console');
+const isConfigured = () => useEmailJs() || Boolean(process.env.SMTP_HOST);
+const provider = () => (useEmailJs() ? 'emailjs' : process.env.SMTP_HOST ? 'smtp' : 'console');
 
 const EMAILJS_URL = 'https://api.emailjs.com/api/v1.0/email/send';
 
@@ -36,31 +34,6 @@ async function sendWithEmailJs({ to, name, code, ttlMinutes, subject, text }) {
   if (!res.ok) {
     const body = await res.text().catch(() => '');
     throw new Error(`EmailJS API returned ${res.status}: ${body.slice(0, 300)}`);
-  }
-}
-
-// "XU EcoLab <someone@gmail.com>" -> { name: 'XU EcoLab', email: 'someone@gmail.com' }
-function parseAddress(value) {
-  const m = /^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/.exec(value || '');
-  if (m) return { name: m[1].trim() || undefined, email: m[2].trim() };
-  return { email: String(value || '').trim() };
-}
-
-async function sendWithBrevo({ to, subject, text, html }) {
-  const sender = parseAddress(process.env.MAIL_FROM);
-  if (!sender.email) throw new Error('MAIL_FROM must be set to the sender address verified in Brevo.');
-  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
-    method: 'POST',
-    headers: {
-      'api-key': process.env.BREVO_API_KEY,
-      'content-type': 'application/json',
-      accept: 'application/json',
-    },
-    body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text, htmlContent: html }),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    throw new Error(`Brevo email API returned ${res.status}: ${body.slice(0, 300)}`);
   }
 }
 
@@ -116,11 +89,6 @@ async function sendLoginCode({ to, name, code, ttlMinutes }) {
     return;
   }
 
-  if (useBrevo()) {
-    await sendWithBrevo({ to, subject, text, html });
-    return;
-  }
-
   await getTransporter().sendMail({
     from: process.env.MAIL_FROM || process.env.SMTP_USER,
     to,
@@ -134,4 +102,4 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-module.exports = { sendLoginCode, isConfigured, provider, devOutbox, parseAddress };
+module.exports = { sendLoginCode, isConfigured, provider, devOutbox };

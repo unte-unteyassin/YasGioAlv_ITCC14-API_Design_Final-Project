@@ -1,5 +1,5 @@
 // Run with: npm test
-// Covers the pieces used by the public (Render) deployment: EmailJS and Brevo email,
+// Covers the pieces used by the public (Render) deployment: EmailJS email,
 // startup seeding, and serving the built frontend from the API server.
 const fs = require('fs');
 const os = require('os');
@@ -9,7 +9,6 @@ process.env.DB_PATH = ':memory:';
 process.env.JWT_SECRET = 'test-secret-that-is-long-enough';
 process.env.NODE_ENV = 'test';
 delete process.env.SMTP_HOST;
-delete process.env.BREVO_API_KEY;
 delete process.env.EMAILJS_SERVICE_ID;
 delete process.env.EMAILJS_TEMPLATE_ID;
 delete process.env.EMAILJS_PUBLIC_KEY;
@@ -32,47 +31,7 @@ const laboratoryModel = require('../src/models/laboratoryModel');
 
 after(() => fs.rmSync(distDir, { recursive: true, force: true }));
 
-test('parseAddress reads "Name <email>" and a bare email', () => {
-  assert.deepEqual(mailer.parseAddress('XU EcoLab <eco@gmail.com>'), { name: 'XU EcoLab', email: 'eco@gmail.com' });
-  assert.deepEqual(mailer.parseAddress('"XU EcoLab" <eco@gmail.com>'), { name: 'XU EcoLab', email: 'eco@gmail.com' });
-  assert.deepEqual(mailer.parseAddress('eco@gmail.com'), { email: 'eco@gmail.com' });
-});
-
-test('sign-in code is sent through the Brevo API when BREVO_API_KEY is set', async () => {
-  const realFetch = global.fetch;
-  const calls = [];
-  global.fetch = async (url, opts) => {
-    calls.push({ url, opts });
-    return { ok: true, status: 201, text: async () => '{}' };
-  };
-  process.env.BREVO_API_KEY = 'test-key';
-  process.env.MAIL_FROM = 'XU EcoLab <eco@gmail.com>';
-  try {
-    assert.equal(mailer.isConfigured(), true);
-    const before = mailer.devOutbox.length;
-    await mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '123456', ttlMinutes: 10 });
-    assert.equal(mailer.devOutbox.length, before, 'nothing goes to the dev outbox');
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].url, 'https://api.brevo.com/v3/smtp/email');
-    assert.equal(calls[0].opts.headers['api-key'], 'test-key');
-    const body = JSON.parse(calls[0].opts.body);
-    assert.deepEqual(body.sender, { name: 'XU EcoLab', email: 'eco@gmail.com' });
-    assert.deepEqual(body.to, [{ email: 'juan@my.xu.edu.ph' }]);
-    assert.match(body.subject, /123456/);
-
-    global.fetch = async () => ({ ok: false, status: 401, text: async () => '{"message":"Key not found"}' });
-    await assert.rejects(
-      mailer.sendLoginCode({ to: 'juan@my.xu.edu.ph', name: 'Juan', code: '123456', ttlMinutes: 10 }),
-      /Brevo email API returned 401/,
-    );
-  } finally {
-    global.fetch = realFetch;
-    delete process.env.BREVO_API_KEY;
-    delete process.env.MAIL_FROM;
-  }
-});
-
-test('sign-in code is sent through the EmailJS API when it is configured, before Brevo', async () => {
+test('sign-in code is sent through the EmailJS API when it is configured', async () => {
   const realFetch = global.fetch;
   const calls = [];
   global.fetch = async (url, opts) => {
@@ -83,7 +42,6 @@ test('sign-in code is sent through the EmailJS API when it is configured, before
   process.env.EMAILJS_TEMPLATE_ID = 'template_test';
   process.env.EMAILJS_PUBLIC_KEY = 'public-key';
   process.env.EMAILJS_PRIVATE_KEY = 'private-key';
-  process.env.BREVO_API_KEY = 'brevo-key';
   try {
     assert.equal(mailer.isConfigured(), true);
     assert.equal(mailer.provider(), 'emailjs');
@@ -115,12 +73,10 @@ test('sign-in code is sent through the EmailJS API when it is configured, before
     );
 
     delete process.env.EMAILJS_TEMPLATE_ID;
-    assert.equal(mailer.provider(), 'brevo', 'falls back to Brevo when EmailJS is incomplete');
-    delete process.env.BREVO_API_KEY;
-    assert.equal(mailer.provider(), 'console');
+    assert.equal(mailer.provider(), 'console', 'incomplete EmailJS settings fall back to the console');
   } finally {
     global.fetch = realFetch;
-    for (const k of ['EMAILJS_SERVICE_ID', 'EMAILJS_TEMPLATE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY', 'BREVO_API_KEY']) delete process.env[k];
+    for (const k of ['EMAILJS_SERVICE_ID', 'EMAILJS_TEMPLATE_ID', 'EMAILJS_PUBLIC_KEY', 'EMAILJS_PRIVATE_KEY']) delete process.env[k];
   }
 });
 
