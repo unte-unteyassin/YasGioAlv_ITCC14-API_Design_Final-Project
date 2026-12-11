@@ -59,6 +59,20 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   );
 
+  -- Second sign-in step. After a correct password the server emails a 6-digit
+  -- code; only its HMAC hash is stored. A row is deleted once used, expired,
+  -- or locked after too many wrong attempts.
+  CREATE TABLE IF NOT EXISTS login_challenges (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    resend_count INTEGER NOT NULL DEFAULT 0,
+    last_sent_at INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  );
+
   -- Watts per device for each laboratory, copied by an admin from the device
   -- nameplate. Missing rows mean "use the typical default" (utils/energy.js).
   -- Deleted together with its laboratory.

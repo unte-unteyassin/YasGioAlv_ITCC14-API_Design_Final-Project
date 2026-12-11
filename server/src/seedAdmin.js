@@ -5,8 +5,9 @@ require('dotenv').config();
 const bcrypt = require('bcryptjs');
 const db = require('./config/db');
 const userModel = require('./models/userModel');
+const { isXuEmail, normalizeEmail } = require('./utils/validators');
 
-const email = process.env.ADMIN_SEED_EMAIL;
+const email = normalizeEmail(process.env.ADMIN_SEED_EMAIL);
 const password = process.env.ADMIN_SEED_PASSWORD;
 const name = process.env.ADMIN_SEED_NAME || 'Lab Technician Admin';
 
@@ -15,10 +16,15 @@ if (!email || !password) {
   process.exit(1);
 }
 
+if (!isXuEmail(email)) {
+  console.error('ADMIN_SEED_EMAIL must be a Xavier University address ending in @xu.edu.ph or @my.xu.edu.ph.');
+  process.exit(1);
+}
+
 const existing = userModel.findByEmail(email);
 
 if (existing) {
-  db.prepare(`UPDATE users SET role = 'admin' WHERE email = ?`).run(email);
+  db.prepare(`UPDATE users SET role = 'admin' WHERE lower(email) = ?`).run(email);
   console.log(`Existing user ${email} promoted to admin.`);
 } else {
   const passwordHash = bcrypt.hashSync(password, 10);

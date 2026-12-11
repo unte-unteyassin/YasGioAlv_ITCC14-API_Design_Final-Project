@@ -11,6 +11,18 @@ Lab technicians (admins) manage the laboratory list and move each report from
 **pending → verified → resolved** (or **pending → rejected** for a false report),
 leaving a note at every step.
 
+### Who can sign in
+Only Xavier University accounts can register or sign in:
+**@my.xu.edu.ph** (students) and **@xu.edu.ph** (faculty, staff and laboratory
+technicians). Any other email address is refused, by both the API and the
+frontend.
+
+Signing in takes two steps. After the correct password, the server emails a
+**6-digit verification code**; the user enters it to finish signing in. The
+code expires in 10 minutes, works only once, is stored only as a hash, and is
+cancelled after 5 wrong tries. A new code can be requested every 60 seconds
+(up to 3 times).
+
 ### How the energy estimate works
 Each report records the **number of devices** left on, the **hours** they were
 left on, and **when** it was seen. The app then shows an **estimated** energy
@@ -41,11 +53,19 @@ technician has verified.
 ```bash
 cd server
 npm install
-cp .env.example .env      # set JWT_SECRET (16+ chars) and the admin seed account
+cp .env.example .env      # set JWT_SECRET (16+ chars), the admin seed account, and SMTP (optional)
 npm run seed:admin        # creates the first admin/lab technician
 npm run dev               # API at http://localhost:5000/api
 ```
 Interactive API docs: **http://localhost:5000/api/docs**
+
+**Sending the sign-in code by email.** Fill in the `SMTP_*` settings in
+`server/.env`. With Gmail: turn on 2-Step Verification for the sending account,
+create an App Password at https://myaccount.google.com/apppasswords, then set
+`SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER=<that gmail address>`
+and `SMTP_PASS=<the 16-letter app password, no spaces>`. Restart the server.
+If `SMTP_HOST` is left empty, no email is sent and the code is **printed in the
+server terminal** instead, which is enough for a local demo.
 
 **2. Frontend** (in the repo root, in a second terminal)
 ```bash
@@ -54,7 +74,9 @@ npm install
 npm run dev               # http://localhost:5173
 ```
 If `VITE_API_URL` is not set, the frontend runs in a browser-only demo mode
-with sample data and no backend.
+with sample data and no backend. In demo mode no email is sent: the
+verification code is shown on the sign-in screen. Demo accounts:
+`admin@xu.edu.ph` / `admin12345` and `student@my.xu.edu.ph` / `student12345`.
 
 Routing uses `HashRouter`, so the frontend deploys to any static host without rewrite rules.
 

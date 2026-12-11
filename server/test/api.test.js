@@ -2,7 +2,10 @@
 // Uses an in-memory SQLite database, so it never touches database.sqlite.
 process.env.DB_PATH = ':memory:';
 process.env.JWT_SECRET = 'test-secret-that-is-long-enough';
-process.env.LOGIN_RATE_LIMIT_MAX = '5';
+process.env.NODE_ENV = 'test';
+process.env.LOGIN_RATE_LIMIT_MAX = '30';
+process.env.CODE_RATE_LIMIT_MAX = '200';
+delete process.env.SMTP_HOST; // never send real email from tests: codes go to mailer.devOutbox
 
 const { test, before } = require('node:test');
 const assert = require('node:assert/strict');
@@ -11,10 +14,12 @@ const bcrypt = require('bcryptjs');
 
 const app = require('../src/app');
 const userModel = require('../src/models/userModel');
+const db = require('../src/config/db');
+const mailer = require('../src/utils/mailer');
 
-const ADMIN = { name: 'Lab Admin', email: 'admin@test.io', password: 'AdminPass123' };
-const STUDENT = { name: 'Juan Dela Cruz', email: 'juan@test.io', password: 'StudentPass123' };
-const OTHER = { name: 'Maria Clara', email: 'maria@test.io', password: 'MariaPass123' };
+const ADMIN = { name: 'Lab Admin', email: 'labtech@xu.edu.ph', password: 'AdminPass123' };
+const STUDENT = { name: 'Juan Dela Cruz', email: 'juan.delacruz@my.xu.edu.ph', password: 'StudentPass123' };
+const OTHER = { name: 'Maria Clara', email: 'maria.clara@my.xu.edu.ph', password: 'MariaPass123' };
 const LAB = { laboratoryCode: 'ICT-LAB-03', name: 'Computer Lab 3', building: 'ICT Building', floor: 2 };
 const REPORT = {
   laboratoryCode: 'ICT-LAB-03',
@@ -31,11 +36,25 @@ let otherToken;
 
 const auth = (token) => ({ Authorization: `Bearer ${token}` });
 
-async function login({ email, password }) {
+// The last code "emailed" to this address (SMTP is off in tests).
+const lastCodeFor = (email) => [...mailer.devOutbox].reverse().find((m) => m.to === email.toLowerCase()).code;
+
+// Step 1: password -> challenge (a code is emailed).
+async function startLogin({ email, password }) {
   const res = await request(app).post('/api/auth/login').send({ email, password });
+  assert.equal(res.status, 200);
+  return res.body;
+}
+
+// Full two-step sign-in: password, then the emailed code -> JWT.
+async function login({ email, password }) {
+  const { challengeId } = await startLogin({ email, password });
+  const res = await request(app).post('/api/auth/verify-code').send({ challengeId, code: lastCodeFor(email) });
   assert.equal(res.status, 200);
   return res.body.token;
 }
+
+const wrongCode = (code) => String((Number(code) + 1) % 1000000).padStart(6, '0');
 
 async function createReport(token, body = REPORT) {
   const res = await request(app).post('/api/reports').set(auth(token)).send(body);
@@ -56,7 +75,7 @@ before(async () => {
 // ---------- Auth ----------
 
 test('register never returns the password and always creates a user role', async () => {
-  const res = await request(app).post('/api/auth/register').send({ ...STUDENT, email: 'new@test.io', role: 'admin' });
+  const res = await request(app).post('/api/auth/register').send({ ...STUDENT, email: 'new.student@my.xu.edu.ph', role: 'admin' });
   assert.equal(res.status, 201);
   assert.equal(res.body.role, 'user');
   assert.equal(res.body.password, undefined);
@@ -71,6 +90,159 @@ test('register with invalid fields returns 400', async () => {
   const res = await request(app).post('/api/auth/register').send({ name: 'A', email: 'nope', password: 'short' });
   assert.equal(res.status, 400);
   assert.equal(res.body.error, 'Validation failed');
+});
+
+// ---------- XU email addresses only ----------
+
+test('register rejects email addresses outside @my.xu.edu.ph and @xu.edu.ph', async () => {
+  for (const email of ['someone@gmail.com', 'juan@xu.edu.ph.evil.com', 'juan@notxu.edu.ph', 'juan@student.xu.edu.ph']) {
+    const res = await request(app).post('/api/auth/register').send({ ...STUDENT, email });
+    assert.equal(res.status, 400, `${email} should be rejected`);
+    assert.match(res.body.details, /@my\.xu\.edu\.ph/);
+  }
+});
+
+test('register accepts staff @xu.edu.ph addresses and stores emails in lower case', async () => {
+  const res = await request(app).post('/api/auth/register').send({ name: 'Prof. Santos', email: 'R.Santos@XU.edu.ph', password: 'FacultyPass123' });
+  assert.equal(res.status, 201);
+  assert.equal(res.body.email, 'r.santos@xu.edu.ph');
+  const dup = await request(app).post('/api/auth/register').send({ name: 'Prof. Santos', email: 'r.santos@xu.edu.ph', password: 'FacultyPass123' });
+  assert.equal(dup.status, 409);
+});
+
+test('login rejects non-XU email addresses before checking the password', async () => {
+  const res = await request(app).post('/api/auth/login').send({ email: 'someone@gmail.com', password: 'whatever123' });
+  assert.equal(res.status, 400);
+});
+
+// ---------- Two-step sign-in (emailed code) ----------
+
+test('a correct password returns a verification challenge, not a token', async () => {
+  const body = await startLogin(STUDENT);
+  assert.equal(body.token, undefined);
+  assert.equal(body.verificationRequired, true);
+  assert.ok(body.challengeId);
+  assert.equal(body.email, 'ju***@my.xu.edu.ph');
+  assert.equal(body.expiresInSeconds, 600);
+  assert.match(lastCodeFor(STUDENT.email), /^\d{6}$/);
+});
+
+test('a wrong password does not send a code', async () => {
+  const before = mailer.devOutbox.length;
+  const res = await request(app).post('/api/auth/login').send({ email: STUDENT.email, password: 'not-the-password' });
+  assert.equal(res.status, 401);
+  assert.equal(mailer.devOutbox.length, before);
+});
+
+test('the code is stored hashed, never in plain text', async () => {
+  const { challengeId } = await startLogin(STUDENT);
+  const row = db.prepare('SELECT * FROM login_challenges WHERE id = ?').get(challengeId);
+  assert.notEqual(row.code_hash, lastCodeFor(STUDENT.email));
+  assert.match(row.code_hash, /^[0-9a-f]{64}$/);
+});
+
+test('the correct code returns a JWT, and each code works only once', async () => {
+  const { challengeId } = await startLogin(STUDENT);
+  const code = lastCodeFor(STUDENT.email);
+  const ok = await request(app).post('/api/auth/verify-code').send({ challengeId, code });
+  assert.equal(ok.status, 200);
+  assert.ok(ok.body.token);
+  assert.equal(ok.body.user.email, STUDENT.email);
+  assert.equal(ok.body.user.password, undefined);
+  const again = await request(app).post('/api/auth/verify-code').send({ challengeId, code });
+  assert.equal(again.status, 401);
+});
+
+test('verify-code validates its input', async () => {
+  for (const body of [{}, { challengeId: 'x' }, { challengeId: 'x', code: '12345' }, { challengeId: 'x', code: 123456 }, { challengeId: 'x', code: 'abcdef' }]) {
+    const res = await request(app).post('/api/auth/verify-code').send(body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  const unknown = await request(app).post('/api/auth/verify-code').send({ challengeId: 'does-not-exist', code: '123456' });
+  assert.equal(unknown.status, 401);
+});
+
+test('a wrong code reports the attempts left, and 5 wrong codes lock the challenge', async () => {
+  const { challengeId } = await startLogin(OTHER);
+  const code = lastCodeFor(OTHER.email);
+  let res = await request(app).post('/api/auth/verify-code').send({ challengeId, code: wrongCode(code) });
+  assert.equal(res.status, 401);
+  assert.match(res.body.details, /4 attempts remaining/);
+  for (let i = 0; i < 4; i += 1) {
+    res = await request(app).post('/api/auth/verify-code').send({ challengeId, code: wrongCode(code) });
+  }
+  assert.match(res.body.details, /Too many incorrect codes/);
+  // Even the right code no longer works.
+  res = await request(app).post('/api/auth/verify-code').send({ challengeId, code });
+  assert.equal(res.status, 401);
+});
+
+test('an expired code is refused', async () => {
+  const { challengeId } = await startLogin(OTHER);
+  db.prepare('UPDATE login_challenges SET expires_at = ? WHERE id = ?').run(Date.now() - 1000, challengeId);
+  const res = await request(app).post('/api/auth/verify-code').send({ challengeId, code: lastCodeFor(OTHER.email) });
+  assert.equal(res.status, 401);
+  assert.match(res.body.details, /expired/);
+});
+
+test('signing in again cancels the previous code', async () => {
+  const first = await startLogin(OTHER);
+  const firstCode = lastCodeFor(OTHER.email);
+  await startLogin(OTHER);
+  const res = await request(app).post('/api/auth/verify-code').send({ challengeId: first.challengeId, code: firstCode });
+  assert.equal(res.status, 401);
+});
+
+test('resend-code waits for the cooldown, then sends a new code that replaces the old one', async () => {
+  const { challengeId } = await startLogin(OTHER);
+  const oldCode = lastCodeFor(OTHER.email);
+  const early = await request(app).post('/api/auth/resend-code').send({ challengeId });
+  assert.equal(early.status, 429);
+  assert.ok(early.headers['retry-after']);
+
+  db.prepare('UPDATE login_challenges SET last_sent_at = last_sent_at - 61000 WHERE id = ?').run(challengeId);
+  const res = await request(app).post('/api/auth/resend-code').send({ challengeId });
+  assert.equal(res.status, 200);
+  assert.equal(res.body.resendsRemaining, 2);
+  const newCode = lastCodeFor(OTHER.email);
+
+  if (newCode !== oldCode) {
+    const old = await request(app).post('/api/auth/verify-code').send({ challengeId, code: oldCode });
+    assert.equal(old.status, 401);
+  }
+  const ok = await request(app).post('/api/auth/verify-code').send({ challengeId, code: newCode });
+  assert.equal(ok.status, 200);
+});
+
+test('resend-code stops after the maximum number of resends', async () => {
+  const { challengeId } = await startLogin(OTHER);
+  let res;
+  for (let i = 0; i < 4; i += 1) {
+    db.prepare('UPDATE login_challenges SET last_sent_at = last_sent_at - 61000 WHERE id = ?').run(challengeId);
+    res = await request(app).post('/api/auth/resend-code').send({ challengeId });
+  }
+  assert.equal(res.status, 429);
+  assert.match(res.body.details, /maximum number of codes/);
+  assert.equal((await request(app).post('/api/auth/resend-code').send({})).status, 400);
+  assert.equal((await request(app).post('/api/auth/resend-code').send({ challengeId: 'nope' })).status, 401);
+});
+
+test('if the email cannot be sent, login returns 503 and no challenge is kept', async () => {
+  const original = mailer.sendLoginCode;
+  mailer.sendLoginCode = async () => { throw new Error('SMTP down'); };
+  const errLog = console.error;
+  console.error = () => {};
+  try {
+    const before = db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get().n;
+    const res = await request(app).post('/api/auth/login').send({ email: OTHER.email, password: OTHER.password });
+    assert.equal(res.status, 503);
+    assert.equal(res.body.token, undefined);
+    const after = db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get().n;
+    assert.ok(after <= before);
+  } finally {
+    mailer.sendLoginCode = original;
+    console.error = errLog;
+  }
 });
 
 test('malformed JSON returns 400 with a clear message', async () => {
@@ -313,7 +485,7 @@ test('unknown routes return 404 in the standard error shape', async () => {
 // Keep this last: it uses up the login attempts for this IP.
 test('login is rate limited after repeated attempts', async () => {
   let res;
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 31; i += 1) {
     res = await request(app).post('/api/auth/login').send({ email: STUDENT.email, password: 'wrong-password' });
   }
   assert.equal(res.status, 429);
