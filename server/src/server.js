@@ -12,7 +12,9 @@ const mailer = require('./utils/mailer');
 
 bootstrap();
 if (!mailer.isConfigured()) {
-  console.log('[mail] No BREVO_API_KEY or SMTP_HOST set: sign-in codes will be printed in this console instead of emailed.');
+  console.log('[mail] No EmailJS, Brevo or SMTP settings: sign-in codes will be printed in this console instead of emailed.');
+} else {
+  console.log(`[mail] Sign-in codes are sent with: ${mailer.provider()}`);
 }
 
 const PORT = process.env.PORT || 5000;
